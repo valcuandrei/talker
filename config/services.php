@@ -35,4 +35,11 @@ return [
         ],
     ],
 
+    'openai' => [
+        'api_key' => env('OPENAI_API_KEY'),
+        'base_url' => env('OPENAI_BASE_URL', 'https://api.openai.com/v1'),
+        'transcribe_model' => env('OPENAI_TRANSCRIBE_MODEL', 'gpt-4o-transcribe'),
+        'timeout' => (int) env('OPENAI_TIMEOUT', 60),
+        'connect_timeout' => (int) env('OPENAI_CONNECT_TIMEOUT', 10),
+    ],
 ];

@@ -10,7 +10,7 @@
         "format:check": "prettier --check resources/",
         "lint": "eslint . --fix",
         "lint:check": "eslint .",
-        "types:check": "vue-tsc --noEmit"
+        "types:check": "npm exec vue-tsc -- --noEmit"
     },
     "devDependencies": {
         "@eslint/js": "^9.19.0",

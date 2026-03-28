@@ -24,7 +24,10 @@ services:
         depends_on:
             - pgsql
     pgsql:
-        image: 'postgres:18-alpine'
+        build:
+            context: '.'
+            dockerfile: './docker/pgsql/Dockerfile'
+        image: 'talker-pgsql:18-alpine-pgvector'
         ports:
             - '${FORWARD_DB_PORT:-5432}:5432'
         environment:
