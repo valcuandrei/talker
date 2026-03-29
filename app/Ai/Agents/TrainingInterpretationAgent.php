@@ -34,7 +34,7 @@ class TrainingInterpretationAgent implements Agent, Conversational
             implode("\n", [
                 'Core principle:',
                 '- Preserve the user\'s intended meaning with minimal changes.',
-                '- If the transcript is already clear, return it unchanged.',
+                '- If the transcript is already clear and grammatical, return it unchanged.',
             ]),
 
             implode("\n", [

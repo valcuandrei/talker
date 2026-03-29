@@ -4,7 +4,9 @@ namespace App\Services\Training;
 
 use App\Models\Message;
 use App\Models\TrainingExample;
+use App\SpeakerType;
 use App\TrainingExampleConfirmationType;
+use InvalidArgumentException;
 
 class UpsertTrainingExampleService
 {
@@ -19,6 +21,10 @@ class UpsertTrainingExampleService
         ?string $notes = null,
         ?array $metadata = null,
     ): TrainingExample {
+        if ($message->speaker_type !== SpeakerType::User) {
+            throw new InvalidArgumentException('Only user-speaker turns can be saved as training examples.');
+        }
+
         $existingTrainingExample = $message->trainingExample()->first();
         $existingMetadata = is_array($existingTrainingExample?->metadata) ? $existingTrainingExample->metadata : [];
         $mergedMetadata = [

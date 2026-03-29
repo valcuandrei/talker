@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\MessageRole;
 use App\Models\Message;
 use App\Services\Training\UpsertTrainingExampleService;
+use App\SpeakerType;
 use App\TrainingExampleConfirmationType;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Validation\ValidationException;
@@ -20,6 +21,12 @@ class AcceptTrainingExampleController extends Controller
         if ($message->role !== MessageRole::User) {
             throw ValidationException::withMessages([
                 'message' => ['Only user messages can be accepted as training examples.'],
+            ]);
+        }
+
+        if ($message->speaker_type !== SpeakerType::User) {
+            throw ValidationException::withMessages([
+                'message' => ['Only enrolled-user turns can be accepted as training examples.'],
             ]);
         }
 

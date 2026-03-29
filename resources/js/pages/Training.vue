@@ -18,25 +18,30 @@ import { dashboard, training } from '@/routes';
 import type { BreadcrumbItem } from '@/types';
 
 type ConfirmationType = 'pending' | 'accepted' | 'corrected';
+type SpeakerType = 'user' | 'other' | 'unknown';
 
 type ChatSuccess = {
     session_id: number;
     raw_transcript: string;
     transcript_confidence: number | null;
-    interpreted_text: string;
+    interpreted_text: string | null;
     assistant_reply: string;
     audio_path: string | null;
+    speaker_type: SpeakerType;
+    speaker_confidence: number | null;
     user_message: {
         id: number;
         content: string;
         is_corrected: boolean;
         confirmation_type: ConfirmationType | null;
         transcript_confidence: number | null;
+        speaker_type: SpeakerType | null;
+        speaker_confidence: number | null;
     };
     assistant_message: {
         id: number;
         content: string;
-    };
+    } | null;
     debug?: Record<string, unknown>;
 };
 
@@ -108,11 +113,48 @@ type SessionDetailSuccess = {
             correction: string;
             assistant_reply: string;
             audio_path: string | null;
+            speaker_type: SpeakerType | null;
+            speaker_confidence: number | null;
+            voice_profile_id: number | null;
             is_saved: boolean;
             confirmation_type: ConfirmationType | null;
             transcript_confidence: number | null;
             debug: Record<string, unknown> | null;
+            is_trainable: boolean;
         }[];
+    };
+};
+
+type VoiceEnrollmentProfile = {
+    id: number;
+    name: string | null;
+    is_active: boolean;
+    sample_count: number;
+    has_embedding: boolean;
+    samples: {
+        id: number;
+        audio_path: string;
+        duration_ms: number | null;
+        created_at: string | null;
+    }[];
+};
+
+type VoiceEnrollmentStatusSuccess = {
+    data: {
+        sample_target_count: number;
+        active_profile: VoiceEnrollmentProfile | null;
+        draft_profile: VoiceEnrollmentProfile | null;
+    };
+};
+
+type VoiceEnrollmentSampleSuccess = {
+    data: VoiceEnrollmentProfile;
+};
+
+type VoiceEnrollmentDeleteSuccess = {
+    data: {
+        deleted_voice_sample_id: number;
+        profile: VoiceEnrollmentProfile;
     };
 };
 
@@ -141,6 +183,9 @@ type TrainingTurn = {
     audioUrl: string | null;
     audioPath: string | null;
     transcriptConfidence: number | null;
+    speakerType: SpeakerType;
+    speakerConfidence: number | null;
+    voiceProfileId: number | null;
     debug: Record<string, unknown> | null;
     activeTab: UserBubbleTab;
     isSaving: boolean;
@@ -181,6 +226,20 @@ const isSpacebarHeld = ref(false);
 const stopRecordingWhenReady = ref(false);
 const conversationViewport = ref<HTMLElement | null>(null);
 const sessions = ref<SessionSummary[]>([]);
+const voiceEnrollmentError = ref<string | null>(null);
+const isLoadingVoiceEnrollment = ref(false);
+const isUploadingVoiceSample = ref(false);
+const isFinalizingVoiceEnrollment = ref(false);
+const isEnrollmentRecording = ref(false);
+const isPreparingEnrollmentRecording = ref(false);
+const enrollmentMediaRecorder = ref<MediaRecorder | null>(null);
+const enrollmentMediaStream = ref<MediaStream | null>(null);
+const enrollmentAudioFileInput = ref<HTMLInputElement | null>(null);
+const voiceProfileName = ref('My voice');
+const sampleTargetCount = ref(5);
+const activeVoiceProfile = ref<VoiceEnrollmentProfile | null>(null);
+const draftVoiceProfile = ref<VoiceEnrollmentProfile | null>(null);
+const deletingVoiceSampleIds = ref<number[]>([]);
 
 const textareaClass =
     'min-h-28 w-full rounded-xl border border-input bg-background/80 px-4 py-3 text-sm leading-6 shadow-xs outline-none transition focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60';
@@ -218,6 +277,18 @@ const sessionSummary = computed(() => [
 const activeSessionSummary = computed(() => sessions.value.find((candidate) => candidate.id === sessionId.value) ?? null);
 const sessionSelectValue = computed(() => (sessionId.value === null ? '' : String(sessionId.value)));
 const canManageSessions = computed(() => !isSending.value && !isRecording.value && !isPreparingRecording.value);
+const currentEnrollmentProfile = computed(() => draftVoiceProfile.value ?? activeVoiceProfile.value);
+const enrollmentProgressLabel = computed(() => {
+    const profile = currentEnrollmentProfile.value;
+    const sampleCount = profile?.sample_count ?? 0;
+
+    return `${sampleCount}/${sampleTargetCount.value} samples`;
+});
+const canFinalizeEnrollment = computed(() => {
+    const profile = currentEnrollmentProfile.value;
+
+    return !!profile && profile.sample_count > 0 && !isUploadingVoiceSample.value && !isFinalizingVoiceEnrollment.value;
+});
 
 function scrollConversationToBottom(): void {
     void nextTick(() => {
@@ -332,6 +403,30 @@ function confirmationBadgeClass(confirmationType: ConfirmationType | null): stri
     return 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200';
 }
 
+function speakerLabel(speakerType: SpeakerType | null): string {
+    if (speakerType === 'other') {
+        return 'Other';
+    }
+
+    if (speakerType === 'unknown') {
+        return 'Unknown';
+    }
+
+    return 'Me';
+}
+
+function speakerBadgeClass(speakerType: SpeakerType | null): string {
+    if (speakerType === 'other') {
+        return 'bg-slate-200 text-slate-800 dark:bg-slate-900 dark:text-slate-200';
+    }
+
+    if (speakerType === 'unknown') {
+        return 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200';
+    }
+
+    return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200';
+}
+
 function transcriptConfidenceLabel(transcriptConfidence: number | null): string {
     if (transcriptConfidence === null || Number.isNaN(transcriptConfidence)) {
         return 'Confidence unavailable';
@@ -358,8 +453,11 @@ function applySessionDetail(session: SessionDetailSuccess['data']): void {
             audioUrl: null,
             audioPath: turn.audio_path,
             transcriptConfidence: turn.transcript_confidence,
+            speakerType: turn.speaker_type ?? 'unknown',
+            speakerConfidence: turn.speaker_confidence,
+            voiceProfileId: turn.voice_profile_id,
             debug: turn.debug,
-            activeTab: turn.confirmation_type === 'corrected' ? 'overwrite' : 'understood',
+            activeTab: turn.is_trainable ? (turn.confirmation_type === 'corrected' ? 'overwrite' : 'understood') : 'raw',
             isSaving: false,
             isAccepting: false,
             isSaved: turn.is_saved,
@@ -401,6 +499,36 @@ async function loadSession(sessionToLoadId: number): Promise<void> {
         sessionError.value = error instanceof Error ? error.message : 'The session could not be loaded.';
     } finally {
         isLoadingSession.value = false;
+    }
+}
+
+async function loadVoiceEnrollment(): Promise<void> {
+    isLoadingVoiceEnrollment.value = true;
+    voiceEnrollmentError.value = null;
+
+    try {
+        const response = await fetch('/api/training/voice-enrollment', {
+            headers: {
+                Accept: 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+        });
+
+        const payload = (await response.json()) as VoiceEnrollmentStatusSuccess | ApiErrorPayload;
+
+        if (!response.ok) {
+            throw new Error(parseApiError(payload as ApiErrorPayload, 'The voice enrollment status could not be loaded.'));
+        }
+
+        const data = (payload as VoiceEnrollmentStatusSuccess).data;
+        sampleTargetCount.value = data.sample_target_count;
+        activeVoiceProfile.value = data.active_profile;
+        draftVoiceProfile.value = data.draft_profile;
+        voiceProfileName.value = data.draft_profile?.name ?? data.active_profile?.name ?? 'My voice';
+    } catch (error) {
+        voiceEnrollmentError.value = error instanceof Error ? error.message : 'The voice enrollment status could not be loaded.';
+    } finally {
+        isLoadingVoiceEnrollment.value = false;
     }
 }
 
@@ -507,6 +635,188 @@ function stopStream(): void {
     mediaRecorder.value = null;
     isRecording.value = false;
     isPreparingRecording.value = false;
+}
+
+function stopEnrollmentStream(): void {
+    enrollmentMediaStream.value?.getTracks().forEach((track) => track.stop());
+    enrollmentMediaStream.value = null;
+    enrollmentMediaRecorder.value = null;
+    isEnrollmentRecording.value = false;
+    isPreparingEnrollmentRecording.value = false;
+}
+
+async function startEnrollmentRecording(): Promise<void> {
+    if (!supportsRecording.value || isEnrollmentRecording.value || isPreparingEnrollmentRecording.value || isUploadingVoiceSample.value) {
+        return;
+    }
+
+    try {
+        voiceEnrollmentError.value = null;
+        isPreparingEnrollmentRecording.value = true;
+
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const chunks: Blob[] = [];
+        const recorder = new MediaRecorder(stream);
+
+        recorder.ondataavailable = (event) => {
+            if (event.data.size > 0) {
+                chunks.push(event.data);
+            }
+        };
+
+        recorder.onstop = async () => {
+            stopEnrollmentStream();
+
+            const audioBlob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+
+            if (!audioBlob.size) {
+                voiceEnrollmentError.value = 'No enrollment audio was captured.';
+                return;
+            }
+
+            await submitVoiceEnrollmentSample(
+                new File([audioBlob], `voice-sample-${Date.now()}.webm`, { type: audioBlob.type || 'audio/webm' }),
+            );
+        };
+
+        enrollmentMediaStream.value = stream;
+        enrollmentMediaRecorder.value = recorder;
+        isEnrollmentRecording.value = true;
+        isPreparingEnrollmentRecording.value = false;
+        recorder.start();
+    } catch {
+        voiceEnrollmentError.value = 'Microphone access failed for voice enrollment.';
+        stopEnrollmentStream();
+    }
+}
+
+function stopEnrollmentRecording(): void {
+    if (!enrollmentMediaRecorder.value || !isEnrollmentRecording.value) {
+        return;
+    }
+
+    enrollmentMediaRecorder.value.stop();
+}
+
+async function submitVoiceEnrollmentSample(audioFile: File): Promise<void> {
+    isUploadingVoiceSample.value = true;
+    voiceEnrollmentError.value = null;
+
+    const formData = new FormData();
+    formData.append('audio', audioFile);
+    formData.append('name', voiceProfileName.value.trim() || 'My voice');
+
+    if (draftVoiceProfile.value) {
+        formData.append('voice_profile_id', String(draftVoiceProfile.value.id));
+    }
+
+    try {
+        const response = await fetch('/api/training/voice-enrollment/samples', {
+            method: 'POST',
+            headers: {
+                Accept: 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: formData,
+        });
+
+        const payload = (await response.json()) as VoiceEnrollmentSampleSuccess | ApiErrorPayload;
+
+        if (!response.ok) {
+            throw new Error(parseApiError(payload as ApiErrorPayload, 'The voice sample could not be saved.'));
+        }
+
+        draftVoiceProfile.value = (payload as VoiceEnrollmentSampleSuccess).data;
+        if (!activeVoiceProfile.value && draftVoiceProfile.value.is_active) {
+            activeVoiceProfile.value = draftVoiceProfile.value;
+        }
+    } catch (error) {
+        voiceEnrollmentError.value = error instanceof Error ? error.message : 'The voice sample could not be saved.';
+    } finally {
+        isUploadingVoiceSample.value = false;
+    }
+}
+
+async function handleVoiceSampleSelection(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+
+    if (!file || isUploadingVoiceSample.value) {
+        return;
+    }
+
+    await submitVoiceEnrollmentSample(file);
+    input.value = '';
+}
+
+async function finalizeVoiceEnrollment(): Promise<void> {
+    const profile = currentEnrollmentProfile.value;
+
+    if (!profile || isFinalizingVoiceEnrollment.value) {
+        return;
+    }
+
+    isFinalizingVoiceEnrollment.value = true;
+    voiceEnrollmentError.value = null;
+
+    try {
+        const response = await fetch('/api/training/voice-enrollment/finalize', {
+            method: 'POST',
+            headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: JSON.stringify({
+                voice_profile_id: profile.id,
+                name: voiceProfileName.value.trim() || profile.name || 'My voice',
+            }),
+        });
+
+        const payload = (await response.json()) as VoiceEnrollmentSampleSuccess | ApiErrorPayload;
+
+        if (!response.ok) {
+            throw new Error(parseApiError(payload as ApiErrorPayload, 'The voice profile could not be finalized.'));
+        }
+
+        activeVoiceProfile.value = (payload as VoiceEnrollmentSampleSuccess).data;
+        draftVoiceProfile.value = null;
+    } catch (error) {
+        voiceEnrollmentError.value = error instanceof Error ? error.message : 'The voice profile could not be finalized.';
+    } finally {
+        isFinalizingVoiceEnrollment.value = false;
+    }
+}
+
+async function deleteVoiceSample(sampleId: number): Promise<void> {
+    if (deletingVoiceSampleIds.value.includes(sampleId)) {
+        return;
+    }
+
+    deletingVoiceSampleIds.value = [...deletingVoiceSampleIds.value, sampleId];
+    voiceEnrollmentError.value = null;
+
+    try {
+        const response = await fetch(`/api/training/voice-enrollment/samples/${sampleId}`, {
+            method: 'DELETE',
+            headers: {
+                Accept: 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+        });
+
+        const payload = (await response.json()) as VoiceEnrollmentDeleteSuccess | ApiErrorPayload;
+
+        if (!response.ok) {
+            throw new Error(parseApiError(payload as ApiErrorPayload, 'The voice sample could not be deleted.'));
+        }
+
+        draftVoiceProfile.value = (payload as VoiceEnrollmentDeleteSuccess).data.profile;
+    } catch (error) {
+        voiceEnrollmentError.value = error instanceof Error ? error.message : 'The voice sample could not be deleted.';
+    } finally {
+        deletingVoiceSampleIds.value = deletingVoiceSampleIds.value.filter((value) => value !== sampleId);
+    }
 }
 
 function stopRecording(): void {
@@ -683,16 +993,19 @@ function pushTurn(turn: ChatSuccess, audioUrl: string | null): void {
     turns.push({
         id: turn.user_message.id,
         userMessageId: turn.user_message.id,
-        assistantMessageId: turn.assistant_message.id,
+        assistantMessageId: turn.assistant_message?.id ?? null,
         rawTranscript: turn.raw_transcript,
-        interpretedText: turn.interpreted_text,
+        interpretedText: turn.interpreted_text ?? '',
         assistantReply: turn.assistant_reply,
         correction: turn.user_message.content,
         audioUrl,
         audioPath: turn.audio_path,
         transcriptConfidence: turn.user_message.transcript_confidence,
+        speakerType: turn.user_message.speaker_type ?? turn.speaker_type,
+        speakerConfidence: turn.user_message.speaker_confidence ?? turn.speaker_confidence,
+        voiceProfileId: null,
         debug: turn.debug ?? null,
-        activeTab: 'understood',
+        activeTab: (turn.user_message.speaker_type ?? turn.speaker_type) === 'user' ? 'understood' : 'raw',
         isSaving: false,
         isAccepting: false,
         isSaved: turn.user_message.confirmation_type !== null,
@@ -707,7 +1020,7 @@ function pushTurn(turn: ChatSuccess, audioUrl: string | null): void {
 }
 
 async function acceptTurn(turn: TrainingTurn): Promise<void> {
-    if (turn.isAccepting || turn.confirmationType !== 'pending') {
+    if (turn.isAccepting || turn.confirmationType !== 'pending' || turn.speakerType !== 'user') {
         return;
     }
 
@@ -942,6 +1255,7 @@ onMounted(() => {
     window.addEventListener('keydown', handleWindowKeydown);
     window.addEventListener('keyup', handleWindowKeyup);
     void loadSessions();
+    void loadVoiceEnrollment();
 });
 
 onBeforeUnmount(() => {
@@ -954,6 +1268,7 @@ onBeforeUnmount(() => {
     }
     revokeTurnAudioUrls();
     discardRecording();
+    stopEnrollmentStream();
 });
 </script>
 
@@ -1059,6 +1374,82 @@ onBeforeUnmount(() => {
                 <div class="space-y-6">
                     <Card class="border-border/70">
                         <CardHeader>
+                            <CardTitle>Voice enrollment</CardTitle>
+                            <CardDescription>Enroll a few short samples so Talker can decide whether a recorded turn is yours, someone else’s, or still uncertain.</CardDescription>
+                        </CardHeader>
+                        <CardContent class="space-y-5">
+                            <Alert v-if="voiceEnrollmentError" variant="destructive">
+                                <AlertTitle>Voice enrollment failed</AlertTitle>
+                                <AlertDescription>{{ voiceEnrollmentError }}</AlertDescription>
+                            </Alert>
+
+                            <div class="grid gap-4 lg:grid-cols-[1.1fr_0.9fr]">
+                                <div class="rounded-3xl border border-border/70 bg-muted/30 p-5">
+                                    <div class="flex flex-wrap items-center gap-3">
+                                        <Badge :class="activeVoiceProfile ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200' : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200'">
+                                            {{ activeVoiceProfile ? 'Active profile enrolled' : 'No active profile' }}
+                                        </Badge>
+                                        <p class="text-sm text-muted-foreground">
+                                            {{ isLoadingVoiceEnrollment ? 'Loading enrollment status…' : enrollmentProgressLabel }}
+                                        </p>
+                                    </div>
+
+                                    <div class="mt-4 grid gap-2">
+                                        <Label for="voice-profile-name">Profile name</Label>
+                                        <Input id="voice-profile-name" v-model="voiceProfileName" type="text" placeholder="My voice" />
+                                    </div>
+
+                                    <input ref="enrollmentAudioFileInput" type="file" accept="audio/*,.wav,.mp3,.m4a,.webm,.ogg"
+                                        class="hidden" @change="handleVoiceSampleSelection">
+
+                                    <div class="mt-4 flex flex-wrap items-center gap-3">
+                                        <Button type="button" class="h-11 min-w-36" :disabled="!supportsRecording || isEnrollmentRecording || isPreparingEnrollmentRecording || isUploadingVoiceSample" @click="startEnrollmentRecording">
+                                            <Mic class="mr-2 size-4" /> Record sample
+                                        </Button>
+                                        <Button type="button" variant="secondary" class="h-11 min-w-36" :disabled="!isEnrollmentRecording" @click="stopEnrollmentRecording">
+                                            <Square class="mr-2 size-4" /> Stop
+                                        </Button>
+                                        <Button type="button" variant="secondary" class="h-11 min-w-36" :disabled="isUploadingVoiceSample" @click="enrollmentAudioFileInput?.click()">
+                                            Upload sample
+                                        </Button>
+                                        <Button type="button" variant="secondary" class="h-11 min-w-36" :disabled="!canFinalizeEnrollment" @click="finalizeVoiceEnrollment">
+                                            <Spinner v-if="isFinalizingVoiceEnrollment" />
+                                            Finalize enrollment
+                                        </Button>
+                                    </div>
+
+                                    <p class="mt-4 text-sm leading-6 text-muted-foreground">
+                                        {{ activeVoiceProfile ? `Active voice profile: ${activeVoiceProfile.name || 'My voice'} (${activeVoiceProfile.sample_count} samples)` : 'Without an active profile, recorded audio turns are classified as Unknown and will not be interpreted automatically.' }}
+                                    </p>
+                                </div>
+
+                                <div class="rounded-3xl border border-border/70 bg-background p-5">
+                                    <p class="text-sm font-medium">Recorded samples</p>
+                                    <div v-if="!currentEnrollmentProfile || currentEnrollmentProfile.samples.length === 0" class="mt-3 rounded-2xl border border-dashed border-border/70 bg-muted/20 p-4 text-sm text-muted-foreground">
+                                        No samples yet. Record or upload a few short utterances to build the profile embedding.
+                                    </div>
+
+                                    <ul v-else class="mt-3 space-y-3">
+                                        <li v-for="sample in currentEnrollmentProfile.samples" :key="sample.id" class="flex items-center justify-between gap-3 rounded-2xl border border-border/70 px-4 py-3">
+                                            <div class="space-y-1">
+                                                <p class="text-sm font-medium">Sample #{{ sample.id }}</p>
+                                                <p class="text-xs text-muted-foreground">
+                                                    {{ sample.duration_ms ? `${Math.round(sample.duration_ms / 100) / 10}s` : 'Duration unavailable' }}
+                                                </p>
+                                            </div>
+                                            <Button type="button" variant="ghost" size="sm" :disabled="deletingVoiceSampleIds.includes(sample.id)" @click="deleteVoiceSample(sample.id)">
+                                                <Spinner v-if="deletingVoiceSampleIds.includes(sample.id)" />
+                                                <Trash2 v-else class="size-4" />
+                                            </Button>
+                                        </li>
+                                    </ul>
+                                </div>
+                            </div>
+                        </CardContent>
+                    </Card>
+
+                    <Card class="border-border/70">
+                        <CardHeader>
                             <CardTitle>Conversation</CardTitle>
                             <CardDescription>The session reads like a normal chat, while each user message still exposes the raw transcript, interpreted meaning, and overwrite state.</CardDescription>
                         </CardHeader>
@@ -1073,6 +1464,9 @@ onBeforeUnmount(() => {
                                         <article class="w-full max-w-3xl rounded-[2rem] border border-cyan-200/80 bg-cyan-50/90 p-4 text-slate-950 shadow-sm dark:border-cyan-950/80 dark:bg-cyan-950/35 dark:text-white">
                                             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-300/70 pb-3 dark:border-cyan-900/80">
                                                 <div class="flex flex-wrap items-center gap-2">
+                                                    <Badge :class="speakerBadgeClass(turn.speakerType)">
+                                                        {{ speakerLabel(turn.speakerType) }}
+                                                    </Badge>
                                                     <button
                                                         type="button"
                                                         class="rounded-full px-3 py-1.5 text-xs font-medium transition"
@@ -1082,6 +1476,7 @@ onBeforeUnmount(() => {
                                                         Raw transcript
                                                     </button>
                                                     <button
+                                                        v-if="turn.speakerType === 'user'"
                                                         type="button"
                                                         class="rounded-full px-3 py-1.5 text-xs font-medium transition"
                                                         :class="turn.activeTab === 'understood' ? 'bg-slate-950 text-white dark:bg-white dark:text-slate-950' : 'bg-white/80 text-slate-700 hover:bg-white dark:bg-slate-900/70 dark:text-slate-300 dark:hover:bg-slate-900'"
@@ -1090,6 +1485,7 @@ onBeforeUnmount(() => {
                                                         What I understood
                                                     </button>
                                                     <button
+                                                        v-if="turn.speakerType === 'user'"
                                                         type="button"
                                                         class="rounded-full px-3 py-1.5 text-xs font-medium transition"
                                                         :class="turn.activeTab === 'overwrite' ? 'bg-slate-950 text-white dark:bg-white dark:text-slate-950' : 'bg-white/80 text-slate-700 hover:bg-white dark:bg-slate-900/70 dark:text-slate-300 dark:hover:bg-slate-900'"
@@ -1101,13 +1497,13 @@ onBeforeUnmount(() => {
 
                                                 <div class="flex items-center gap-2">
                                                     <Badge
-                                                        v-if="turn.confirmationType"
+                                                        v-if="turn.confirmationType && turn.speakerType === 'user'"
                                                         :class="confirmationBadgeClass(turn.confirmationType)"
                                                     >
                                                         {{ confirmationLabel(turn.confirmationType) }}
                                                     </Badge>
                                                     <Button
-                                                        v-if="turn.confirmationType === 'pending'"
+                                                        v-if="turn.confirmationType === 'pending' && turn.speakerType === 'user'"
                                                         type="button"
                                                         variant="secondary"
                                                         size="sm"
@@ -1141,7 +1537,13 @@ onBeforeUnmount(() => {
                                                     >
                                                         Transcript confidence: {{ transcriptConfidenceLabel(turn.transcriptConfidence) }}
                                                     </p>
+                                                    <p class="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-600 dark:text-slate-300">
+                                                        Speaker: {{ speakerLabel(turn.speakerType) }}<span v-if="turn.speakerConfidence !== null"> · {{ Math.round(turn.speakerConfidence * 100) }}% match</span>
+                                                    </p>
                                                     <p class="text-sm leading-7">{{ turn.rawTranscript }}</p>
+                                                    <p v-if="turn.speakerType !== 'user'" class="text-xs leading-6 text-slate-600 dark:text-slate-300">
+                                                        This turn was stored as conversation context only. Interpretation, correction, and training memory were skipped because the speaker was classified as {{ speakerLabel(turn.speakerType).toLowerCase() }}.
+                                                    </p>
 
                                                     <div v-if="turn.audioUrl" class="rounded-2xl border border-cyan-200/80 bg-white/80 p-3 dark:border-cyan-900/80 dark:bg-slate-950/40">
                                                         <div class="mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-[0.18em] text-muted-foreground">
@@ -1151,7 +1553,7 @@ onBeforeUnmount(() => {
                                                     </div>
                                                 </div>
 
-                                                <div v-else-if="turn.activeTab === 'understood'" class="space-y-3">
+                                                <div v-else-if="turn.activeTab === 'understood' && turn.speakerType === 'user'" class="space-y-3">
                                                     <p class="text-sm leading-7">{{ turn.interpretedText }}</p>
                                                     <p class="text-xs uppercase tracking-[0.18em] text-slate-600 dark:text-slate-300">
                                                         Canonical message: {{ turn.correction }}
@@ -1161,7 +1563,7 @@ onBeforeUnmount(() => {
                                                     </p>
                                                 </div>
 
-                                                <div v-else class="space-y-3">
+                                                <div v-else-if="turn.speakerType === 'user'" class="space-y-3">
                                                     <Label :for="`correction-${turn.id}`" class="text-slate-700 dark:text-slate-200">Overwrite the intended meaning</Label>
                                                     <textarea :id="`correction-${turn.id}`" v-model="turn.correction" :class="textareaClass" />
                                                     <div class="flex flex-wrap items-center gap-3">

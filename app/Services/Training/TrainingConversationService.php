@@ -5,7 +5,9 @@ namespace App\Services\Training;
 use App\MessageRole;
 use App\Models\Message;
 use App\Models\Session;
+use App\Services\Voice\SpeakerVerificationService;
 use App\SessionMode;
+use App\SpeakerType;
 use App\TrainingExampleConfirmationType;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
@@ -15,6 +17,7 @@ class TrainingConversationService
 {
     public function __construct(
         private readonly AudioTranscriptionService $audioTranscriptionService,
+        private readonly SpeakerVerificationService $speakerVerificationService,
         private readonly TrainingInterpretationService $trainingInterpretationService,
         private readonly TrainingAssistantReplyService $trainingAssistantReplyService,
         private readonly TranscriptConfidenceEstimator $transcriptConfidenceEstimator,
@@ -26,11 +29,13 @@ class TrainingConversationService
      *     session_id: int,
      *     raw_transcript: string,
      *     transcript_confidence: float|null,
-     *     interpreted_text: string,
+     *     interpreted_text: string|null,
      *     assistant_reply: string,
      *     audio_path: string|null,
+     *     speaker_type: string,
+     *     speaker_confidence: float|null,
      *     user_message: array<string, mixed>,
-     *     assistant_message: array<string, mixed>,
+     *     assistant_message: array<string, mixed>|null,
      *     debug?: array<string, array<string, mixed>>
      * }
      */
@@ -54,66 +59,104 @@ class TrainingConversationService
             ? $this->audioTranscriptionService->transcribe($audio)
             : $this->audioTranscriptionService->typedFallback((string) $typedMessage);
 
-        $interpretation = $this->trainingInterpretationService->interpret(
-            $transcription['text'],
-            $canonicalHistory,
-            $session->subject,
-            $this->contextHints($contextProfileId),
-        );
+        $speakerVerification = $audio
+            ? $this->speakerVerificationService->classifyStoredAudio($transcription['audio_path'], $userId)
+            : $this->speakerVerificationService->typedFallback();
 
-        $transcriptConfidence = $this->transcriptConfidenceEstimator->resolve(
-            providerConfidence: $this->extractTranscriptConfidence($transcription['raw_response']),
-            rawTranscript: $transcription['text'],
-            interpretedText: $interpretation['interpreted_text'],
-        );
+        $shouldInterpret = $speakerVerification['speaker_type'] === SpeakerType::User;
+
+        $interpretation = $shouldInterpret
+            ? $this->trainingInterpretationService->interpret(
+                $transcription['text'],
+                $canonicalHistory,
+                $session->subject,
+                $this->contextHints($contextProfileId),
+            )
+            : [
+                'interpreted_text' => null,
+                'raw_response' => [
+                    'skipped' => true,
+                    'reason' => 'speaker_type_'.$speakerVerification['speaker_type']->value,
+                ],
+            ];
+
+        $transcriptConfidence = $shouldInterpret
+            ? $this->transcriptConfidenceEstimator->resolve(
+                providerConfidence: $this->extractTranscriptConfidence($transcription['raw_response']),
+                rawTranscript: $transcription['text'],
+                interpretedText: $interpretation['interpreted_text'],
+            )
+            : $this->extractTranscriptConfidence($transcription['raw_response']);
+
+        $messageMetadata = array_filter([
+            ...($contextProfileId !== null ? ['context_profile_id' => $contextProfileId] : []),
+            'speaker_verification' => $speakerVerification['raw_response'],
+        ], fn (mixed $value): bool => $value !== null);
 
         $userMessage = $session->messages()->create([
             'role' => MessageRole::User,
-            'content' => $interpretation['interpreted_text'],
+            'content' => $shouldInterpret ? $interpretation['interpreted_text'] : $transcription['text'],
             'raw_transcript' => $transcription['text'],
             'interpreted_text' => $interpretation['interpreted_text'],
             'audio_path' => $transcription['audio_path'],
+            'speaker_type' => $speakerVerification['speaker_type'],
+            'speaker_confidence' => $speakerVerification['speaker_confidence'],
+            'voice_profile_id' => $speakerVerification['voice_profile_id'],
             'is_corrected' => false,
-            'metadata' => $contextProfileId ? ['context_profile_id' => $contextProfileId] : null,
+            'metadata' => $messageMetadata !== [] ? $messageMetadata : null,
         ]);
 
-        $trainingExample = $this->upsertTrainingExampleService->handle(
-            message: $userMessage,
-            confirmationType: $this->confirmationTypeFor($transcriptConfidence),
-            transcriptConfidence: $transcriptConfidence,
-        );
+        $trainingExample = null;
 
-        $userMessage->setRelation('trainingExample', $trainingExample);
+        if ($shouldInterpret) {
+            $trainingExample = $this->upsertTrainingExampleService->handle(
+                message: $userMessage,
+                confirmationType: $this->confirmationTypeFor($transcriptConfidence ?? 0.0),
+                transcriptConfidence: $transcriptConfidence,
+            );
 
-        $assistantReply = $this->trainingAssistantReplyService->reply(
-            rawTranscript: $userMessage->raw_transcript,
-            interpretedText: $userMessage->interpreted_text,
-            history: $canonicalHistory,
-            sessionSubject: $session->subject,
-        );
+            $userMessage->setRelation('trainingExample', $trainingExample);
+        }
 
-        $assistantMessage = $session->messages()->create([
-            'reply_to_message_id' => $userMessage->id,
-            'role' => MessageRole::Assistant,
-            'content' => $assistantReply['assistant_reply'],
-        ]);
+        $assistantReply = $shouldInterpret
+            ? $this->trainingAssistantReplyService->reply(
+                rawTranscript: $userMessage->raw_transcript,
+                interpretedText: $userMessage->interpreted_text,
+                history: $canonicalHistory,
+                sessionSubject: $session->subject,
+            )
+            : null;
+
+        $assistantMessage = $assistantReply
+            ? $session->messages()->create([
+                'reply_to_message_id' => $userMessage->id,
+                'role' => MessageRole::Assistant,
+                'content' => $assistantReply['assistant_reply'],
+            ])
+            : null;
 
         $response = [
             'session_id' => $session->id,
             'raw_transcript' => $transcription['text'],
             'transcript_confidence' => $transcriptConfidence,
             'interpreted_text' => $interpretation['interpreted_text'],
-            'assistant_reply' => $assistantReply['assistant_reply'],
+            'assistant_reply' => $assistantReply['assistant_reply'] ?? '',
             'audio_path' => $transcription['audio_path'],
+            'speaker_type' => $speakerVerification['speaker_type']->value,
+            'speaker_confidence' => $speakerVerification['speaker_confidence'],
             'user_message' => $this->serializeMessage($userMessage),
-            'assistant_message' => $this->serializeMessage($assistantMessage),
+            'assistant_message' => $assistantMessage ? $this->serializeMessage($assistantMessage) : null,
         ];
 
         if (app()->hasDebugModeEnabled()) {
             $response['debug'] = [
                 'transcription' => $transcription['raw_response'],
                 'interpretation' => $interpretation['raw_response'],
-                'assistant' => $assistantReply['raw_response'],
+                'speaker_verification' => $speakerVerification['raw_response'],
+                'assistant' => $assistantReply['raw_response'] ?? [
+                    'skipped' => true,
+                    'reason' => 'speaker_type_'.$speakerVerification['speaker_type']->value,
+                ],
             ];
         }
 
@@ -167,7 +210,7 @@ class TrainingConversationService
             ->get()
             ->map(fn (Message $message): array => [
                 'role' => $message->role->value,
-                'content' => $message->content,
+                'content' => $this->historyContentFor($message),
             ])
             ->values()
             ->all();
@@ -187,6 +230,9 @@ class TrainingConversationService
             'raw_transcript' => $message->raw_transcript,
             'interpreted_text' => $message->interpreted_text,
             'audio_path' => $message->audio_path,
+            'speaker_type' => $message->speaker_type?->value,
+            'speaker_confidence' => $message->speaker_confidence,
+            'voice_profile_id' => $message->voice_profile_id,
             'is_corrected' => $message->is_corrected,
             'confirmation_type' => $message->trainingExample?->confirmation_type?->value,
             'transcript_confidence' => $this->transcriptConfidenceFromMessage($message),
@@ -216,6 +262,10 @@ class TrainingConversationService
 
     private function transcriptConfidenceFromMessage(Message $message): ?float
     {
+        if ($message->speaker_type !== SpeakerType::User) {
+            return null;
+        }
+
         $transcriptConfidence = is_array($message->trainingExample?->metadata)
             ? ($message->trainingExample->metadata['transcript_confidence'] ?? null)
             : null;
@@ -225,5 +275,14 @@ class TrainingConversationService
         }
 
         return max(0.0, min(1.0, (float) $transcriptConfidence));
+    }
+
+    private function historyContentFor(Message $message): string
+    {
+        return match ($message->speaker_type) {
+            SpeakerType::Other => 'Other speaker: '.$message->content,
+            SpeakerType::Unknown => 'Unknown speaker: '.$message->content,
+            default => $message->content,
+        };
     }
 }

@@ -8,7 +8,7 @@ use Laravel\Ai\Files\LocalAudio;
 use Laravel\Ai\Prompts\TranscriptionPrompt;
 use Laravel\Ai\Transcription;
 
-it('transcribes audio with the laravel ai sdk and stores the raw audio file', function () {
+it('transcribes audio with the laravel ai sdk and stores the normalized wav file', function () {
     config()->set('ai.providers.openai.key', 'test-key');
     config()->set('training.transcription.provider', 'openai');
     config()->set('training.transcription.model', 'gpt-4o-transcribe');
@@ -22,11 +22,12 @@ it('transcribes audio with the laravel ai sdk and stores the raw audio file', fu
     Transcription::fake(['laravel']);
 
     $result = app(AudioTranscriptionService::class)->transcribe(
-        UploadedFile::fake()->create('sample.wav', 64, 'audio/wav'),
+        UploadedFile::fake()->create('sample.webm', 64, 'audio/webm'),
     );
 
     expect($result['text'])->toBe('laravel');
     expect($result['audio_path'])->toStartWith('training-recordings/');
+    expect($result['audio_path'])->toEndWith('.wav');
     expect($result['raw_response'])->toMatchArray([
         'provider' => 'openai',
         'model' => 'gpt-4o-transcribe',

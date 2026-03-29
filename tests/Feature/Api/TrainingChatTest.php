@@ -6,10 +6,12 @@ use App\MessageRole;
 use App\Models\Message;
 use App\Models\Session;
 use App\Models\TrainingExample;
+use App\Models\VoiceProfile;
 use App\Services\Training\AudioTranscriptionService;
 use App\SessionMode;
 use App\TrainingExampleConfirmationType;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Testing\Fluent\AssertableJson;
@@ -29,9 +31,25 @@ it('handles a successful voice training request', function () {
     config()->set('training.reply.model', 'gpt-4.1-mini');
     config()->set('training.audio.disk', 'local');
     config()->set('training.audio.directory', 'training-recordings');
+    config()->set('speaker_verification.service_url', 'http://voice.test');
+    config()->set('speaker_verification.audio.disk', 'local');
 
     Storage::fake('local');
     Process::fake();
+
+    $profileEmbedding = array_replace(array_fill(0, 192, 0.0), [0 => 0.3, 1 => 0.4, 2 => 0.5]);
+    $utteranceEmbedding = array_replace(array_fill(0, 192, 0.0), [0 => 0.31, 1 => 0.4, 2 => 0.49]);
+
+    VoiceProfile::factory()->active()->create([
+        'user_id' => null,
+        'embedding' => $profileEmbedding,
+    ]);
+    Http::fake([
+        'http://voice.test/verify' => Http::response([
+            'similarity' => 0.91,
+            'utterance_embedding' => $utteranceEmbedding,
+        ]),
+    ]);
 
     Transcription::fake(['lara con']);
     Embeddings::fake([[[0.11, 0.22, 0.33]]]);
@@ -39,7 +57,7 @@ it('handles a successful voice training request', function () {
     TrainingAssistantReplyAgent::fake(['That sounds great. Are you talking about the Laravel conference?']);
 
     $response = $this->post('/api/training/chat', [
-        'audio' => UploadedFile::fake()->create('turn.wav', 32, 'audio/wav'),
+        'audio' => UploadedFile::fake()->createWithContent('turn.wav', 'laravel-training-audio'),
     ], [
         'Accept' => 'application/json',
     ]);
@@ -52,11 +70,14 @@ it('handles a successful voice training request', function () {
         ->assertJsonPath('raw_transcript', 'lara con')
         ->assertJsonPath('interpreted_text', 'Laracon')
         ->assertJsonPath('assistant_reply', 'That sounds great. Are you talking about the Laravel conference?')
+        ->assertJsonPath('speaker_type', 'user')
         ->assertJsonPath('user_message.role', 'user')
+        ->assertJsonPath('user_message.speaker_type', 'user')
         ->assertJsonPath('assistant_message.role', 'assistant')
         ->assertJsonPath('assistant_message.reply_to_message_id', $response->json('user_message.id'))
         ->assertJsonPath('debug.transcription.text', 'lara con')
         ->assertJsonPath('debug.transcription.model', 'gpt-4o-transcribe')
+        ->assertJsonPath('debug.speaker_verification.speaker_type', 'user')
         ->assertJsonPath('debug.interpretation.model', 'gpt-4.1-mini')
         ->assertJsonPath('debug.assistant.model', 'gpt-4.1-mini');
 
@@ -66,6 +87,7 @@ it('handles a successful voice training request', function () {
         ->etc());
 
     expect((string) $response->json('audio_path'))->toStartWith('training-recordings/');
+    expect((string) $response->json('audio_path'))->toEndWith('.wav');
     Storage::disk('local')->assertExists((string) $response->json('audio_path'));
     expect($session)->not->toBeNull();
     expect($session?->mode)->toBe(SessionMode::Training);

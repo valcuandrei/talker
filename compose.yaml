@@ -17,12 +17,14 @@ services:
             XDEBUG_MODE: '${SAIL_XDEBUG_MODE:-off}'
             XDEBUG_CONFIG: '${SAIL_XDEBUG_CONFIG:-client_host=host.docker.internal}'
             IGNITION_LOCAL_SITES_PATH: '${PWD}'
+            SPEAKER_VERIFICATION_SERVICE_URL: '${SPEAKER_VERIFICATION_SERVICE_URL:-http://speaker-verification:8010}'
         volumes:
             - '.:/var/www/html'
         networks:
             - sail
         depends_on:
             - pgsql
+            - speaker-verification
     pgsql:
         build:
             context: '.'
@@ -51,6 +53,34 @@ services:
                 - '${DB_USERNAME}'
             retries: 3
             timeout: 5s
+    speaker-verification:
+        build:
+            context: './python/speaker_verification'
+            dockerfile: Dockerfile
+        image: 'talker-speaker-verification:latest'
+        ports:
+            - '${FORWARD_SPEAKER_VERIFICATION_PORT:-8010}:8010'
+        environment:
+            PORT: '8010'
+        volumes:
+            - './python/speaker_verification:/app'
+        networks:
+            - sail
+        healthcheck:
+            test:
+                - CMD
+                - python
+                - -c
+                - |
+                    import urllib.request
+                    request = urllib.request.Request(
+                        'http://127.0.0.1:8010/health',
+                        data=b'',
+                        method='POST',
+                    )
+                    urllib.request.urlopen(request, timeout=5)
+            retries: 3
+            timeout: 10s
 networks:
     sail:
         driver: bridge

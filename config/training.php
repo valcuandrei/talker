@@ -45,4 +45,7 @@ return [
         'disk' => env('TRAINING_AUDIO_DISK', 'local'),
         'directory' => env('TRAINING_AUDIO_DIRECTORY', 'training-recordings'),
     ],
+    'speaker_verification' => [
+        'debug' => filter_var(env('TRAINING_SPEAKER_DEBUG', false), FILTER_VALIDATE_BOOL),
+    ],
 ];

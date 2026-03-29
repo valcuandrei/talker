@@ -5,6 +5,7 @@ namespace App\Services\Training;
 use App\MessageRole;
 use App\Models\Message;
 use App\Models\TrainingExample;
+use App\SpeakerType;
 use App\TrainingExampleConfirmationType;
 use Illuminate\Validation\ValidationException;
 
@@ -28,6 +29,12 @@ class SaveTrainingCorrectionService
         if ($message->role !== MessageRole::User) {
             throw ValidationException::withMessages([
                 'message_id' => ['Corrections can only be attached to user messages.'],
+            ]);
+        }
+
+        if ($message->speaker_type !== SpeakerType::User) {
+            throw ValidationException::withMessages([
+                'message_id' => ['Only enrolled-user turns can be corrected into training examples.'],
             ]);
         }
 
@@ -89,7 +96,11 @@ class SaveTrainingCorrectionService
             ->get()
             ->map(fn (Message $historyMessage): array => [
                 'role' => $historyMessage->role->value,
-                'content' => $historyMessage->content,
+                'content' => match ($historyMessage->speaker_type) {
+                    SpeakerType::Other => 'Other speaker: '.$historyMessage->content,
+                    SpeakerType::Unknown => 'Unknown speaker: '.$historyMessage->content,
+                    default => $historyMessage->content,
+                },
             ])
             ->values()
             ->all();

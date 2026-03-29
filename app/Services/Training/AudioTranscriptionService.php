@@ -2,10 +2,9 @@
 
 namespace App\Services\Training;
 
-use Illuminate\Contracts\Process\ProcessResult as ProcessResultContract;
+use App\Services\Audio\StoredAudioNormalizer;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
-use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Ai\Transcription;
 use RuntimeException;
@@ -13,6 +12,10 @@ use Throwable;
 
 class AudioTranscriptionService
 {
+    public function __construct(
+        private readonly StoredAudioNormalizer $storedAudioNormalizer,
+    ) {}
+
     /**
      * @return array{text: string, audio_path: string, raw_response: array<string, mixed>}
      */
@@ -32,43 +35,15 @@ class AudioTranscriptionService
 
         Storage::disk($disk)->makeDirectory($directory);
 
-        $audioPath = $audio->storeAs(
-            $directory,
-            sprintf('%s.%s', (string) str()->uuid(), $audio->getClientOriginalExtension() ?: 'webm'),
-            $disk,
+        $normalizedAudio = $this->storedAudioNormalizer->normalizeAndStore(
+            audio: $audio,
+            disk: $disk,
+            directory: $directory,
+            timeout: (int) config('training.transcription.timeout'),
         );
 
-        if (! is_string($audioPath) || blank($audioPath)) {
-            throw new RuntimeException('The training audio could not be stored.');
-        }
-
-        $normalizedAudioPath = $directory.'/'.(string) str()->uuid().'.wav';
-        $normalizedAudioAbsolutePath = Storage::disk($disk)->path($normalizedAudioPath);
-        $sourceAudioAbsolutePath = Storage::disk($disk)->path($audioPath);
-
-        $normalizationResult = Process::timeout((int) config('training.transcription.timeout'))
-            ->run([
-                'ffmpeg',
-                '-y',
-                '-i', $sourceAudioAbsolutePath,
-                '-vn',
-                '-acodec', 'pcm_s16le',
-                '-ar', '16000',
-                '-ac', '1',
-                $normalizedAudioAbsolutePath,
-            ]);
-
-        if ($normalizationResult->failed()) {
-            Storage::disk($disk)->delete($normalizedAudioPath);
-
-            throw new RuntimeException(sprintf(
-                'Audio normalization failed: %s',
-                $this->summarizeNormalizationFailure($normalizationResult),
-            ));
-        }
-
         try {
-            $response = Transcription::fromPath($normalizedAudioAbsolutePath, 'audio/wav')
+            $response = Transcription::fromPath($normalizedAudio['absolute_path'], 'audio/wav')
                 ->language((string) config('training.transcription.language'))
                 ->timeout((int) config('training.transcription.timeout'))
                 ->generate(
@@ -82,8 +57,6 @@ class AudioTranscriptionService
                     : 'Transcription failed.',
                 previous: $exception,
             );
-        } finally {
-            Storage::disk($disk)->delete($normalizedAudioPath);
         }
 
         if (blank(trim((string) $response->text))) {
@@ -95,7 +68,7 @@ class AudioTranscriptionService
 
         return [
             'text' => trim((string) $response),
-            'audio_path' => $audioPath,
+            'audio_path' => $normalizedAudio['audio_path'],
             'raw_response' => [
                 ...$meta,
                 'usage' => $response->usage->toArray(),
@@ -139,23 +112,5 @@ class AudioTranscriptionService
         }
 
         return max(0.0, min(1.0, (float) $candidate));
-    }
-
-    private function summarizeNormalizationFailure(ProcessResultContract $result): string
-    {
-        $usefulLines = collect(preg_split("/\r\n|\n|\r/", $result->errorOutput() ?: ''))
-            ->map(fn (string $line): string => trim($line))
-            ->filter()
-            ->reject(function (string $line): bool {
-                return str_starts_with($line, 'ffmpeg version')
-                    || str_starts_with($line, 'built with')
-                    || str_starts_with($line, 'configuration:')
-                    || str_starts_with($line, 'libav')
-                    || str_starts_with($line, 'libsw')
-                    || str_starts_with($line, 'libpostproc');
-            })
-            ->values();
-
-        return $usefulLines->last() ?: 'ffmpeg could not process the uploaded audio.';
     }
 }

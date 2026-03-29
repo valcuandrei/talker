@@ -6,6 +6,7 @@ use App\MessageRole;
 use App\Models\Message;
 use App\Models\Session;
 use App\SessionMode;
+use App\SpeakerType;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
@@ -32,6 +33,7 @@ class TrainingSessionData
             ->with([
                 'messages.assistantReply',
                 'messages.trainingExample',
+                'messages.voiceProfile',
             ])
             ->find($sessionId);
 
@@ -83,6 +85,7 @@ class TrainingSessionData
         $session->loadMissing([
             'messages.assistantReply',
             'messages.trainingExample',
+            'messages.voiceProfile',
         ]);
 
         $userMessages = $session->messages->where('role', MessageRole::User)->values();
@@ -102,10 +105,14 @@ class TrainingSessionData
                     'correction' => $message->content,
                     'assistant_reply' => $message->assistantReply?->content ?? '',
                     'audio_path' => $message->audio_path,
+                    'speaker_type' => $message->speaker_type?->value,
+                    'speaker_confidence' => $message->speaker_confidence,
+                    'voice_profile_id' => $message->voice_profile_id,
                     'is_saved' => $message->trainingExample !== null,
                     'confirmation_type' => $message->trainingExample?->confirmation_type?->value,
                     'transcript_confidence' => $this->transcriptConfidenceFor($message),
                     'debug' => null,
+                    'is_trainable' => $message->speaker_type === SpeakerType::User,
                 ];
             })->all(),
         ];

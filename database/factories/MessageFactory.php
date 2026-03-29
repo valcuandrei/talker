@@ -5,6 +5,7 @@ namespace Database\Factories;
 use App\MessageRole;
 use App\Models\Message;
 use App\Models\Session;
+use App\SpeakerType;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
@@ -30,6 +31,9 @@ class MessageFactory extends Factory
             'raw_transcript' => $rawTranscript,
             'interpreted_text' => $interpretedText,
             'audio_path' => null,
+            'speaker_type' => SpeakerType::User,
+            'speaker_confidence' => 1.0,
+            'voice_profile_id' => null,
             'is_corrected' => false,
             'metadata' => [
                 'source' => 'factory',
@@ -44,6 +48,8 @@ class MessageFactory extends Factory
             'reply_to_message_id' => null,
             'raw_transcript' => null,
             'interpreted_text' => null,
+            'speaker_type' => null,
+            'speaker_confidence' => null,
         ]);
     }
 

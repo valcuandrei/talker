@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\MessageRole;
+use App\SpeakerType;
 use Database\Factories\MessageFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -18,6 +19,9 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
     'raw_transcript',
     'interpreted_text',
     'audio_path',
+    'speaker_type',
+    'speaker_confidence',
+    'voice_profile_id',
     'is_corrected',
     'metadata',
 ])]
@@ -47,6 +51,11 @@ class Message extends EloquentModel
         return $this->hasOne(TrainingExample::class);
     }
 
+    public function voiceProfile(): BelongsTo
+    {
+        return $this->belongsTo(VoiceProfile::class);
+    }
+
     /**
      * @return array<string, string>
      */
@@ -54,6 +63,8 @@ class Message extends EloquentModel
     {
         return [
             'role' => MessageRole::class,
+            'speaker_type' => SpeakerType::class,
+            'speaker_confidence' => 'float',
             'metadata' => 'array',
             'is_corrected' => 'boolean',
         ];

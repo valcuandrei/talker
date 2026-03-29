@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\SpeakerType;
 use App\TrainingExampleConfirmationType;
 use Database\Factories\TrainingExampleFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
@@ -35,10 +36,12 @@ class TrainingExample extends Model
 
     public function scopeTrustedMemory(Builder $query): Builder
     {
-        return $query->whereIn('confirmation_type', [
-            TrainingExampleConfirmationType::Accepted->value,
-            TrainingExampleConfirmationType::Corrected->value,
-        ]);
+        return $query
+            ->whereIn('confirmation_type', [
+                TrainingExampleConfirmationType::Accepted->value,
+                TrainingExampleConfirmationType::Corrected->value,
+            ])
+            ->whereHas('message', fn (Builder $query): Builder => $query->where('speaker_type', SpeakerType::User->value));
     }
 
     /**
