@@ -14,7 +14,7 @@ import {
     SidebarMenuButton,
     SidebarMenuItem,
 } from '@/components/ui/sidebar';
-import { dashboard, training } from '@/routes';
+import { dashboard, enrollment, training } from '@/routes';
 import type { NavItem } from '@/types';
 
 const mainNavItems: NavItem[] = [
@@ -24,8 +24,13 @@ const mainNavItems: NavItem[] = [
         icon: LayoutGrid,
     },
     {
-        title: 'Training Mode',
+        title: 'Training',
         href: training(),
+        icon: MessagesSquare,
+    },
+    {
+        title: 'Enrollment',
+        href: enrollment(),
         icon: MessagesSquare,
     },
 ];

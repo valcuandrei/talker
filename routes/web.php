@@ -1,9 +1,9 @@
 <?php
 
-use App\Models\Language;
-use Illuminate\Http\Request;
+use App\Http\Controllers\Enrollment\ShowEnrollmentIndexController;
+use App\Http\Controllers\Training\ShowTrainingChatController;
+use App\Http\Controllers\Training\ShowTrainingIndexController;
 use Illuminate\Support\Facades\Route;
-use Inertia\Inertia;
 use Laravel\Fortify\Features;
 
 Route::inertia('/', 'Welcome', [
@@ -12,18 +12,9 @@ Route::inertia('/', 'Welcome', [
 
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::inertia('dashboard', 'Dashboard')->name('dashboard');
-    Route::get('training', function (Request $request) {
-        $user = $request->user();
-        $supportedLanguages = $user?->languages()->orderBy('name')->get(['languages.id', 'code', 'name', 'native_name', 'flag_emoji']);
-        $languages = $supportedLanguages && $supportedLanguages->isNotEmpty()
-            ? $supportedLanguages
-            : Language::query()->orderBy('name')->get(['id', 'code', 'name', 'native_name', 'flag_emoji']);
-
-        return Inertia::render('Training', [
-            'languages' => $languages->values()->all(),
-            'defaultLanguageId' => $user?->default_language_id,
-        ]);
-    })->name('training');
+    Route::get('enrollment', ShowEnrollmentIndexController::class)->name('enrollment');
+    Route::get('training', ShowTrainingIndexController::class)->name('training');
+    Route::get('training/{session}/chat', ShowTrainingChatController::class)->name('training.chat');
 });
 
 require __DIR__.'/settings.php';

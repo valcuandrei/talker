@@ -38,7 +38,7 @@ const breadcrumbs: BreadcrumbItem[] = [
                         :href="training()"
                         class="inline-flex items-center rounded-full bg-primary px-5 py-2.5 text-sm font-medium text-primary-foreground shadow-sm transition hover:opacity-90"
                     >
-                        Open Training Mode
+                        Open Training Sessions
                     </Link>
                 </div>
             </section>
