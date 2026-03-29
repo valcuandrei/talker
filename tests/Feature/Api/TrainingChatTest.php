@@ -3,6 +3,7 @@
 use App\Ai\Agents\TrainingAssistantReplyAgent;
 use App\Ai\Agents\TrainingInterpretationAgent;
 use App\MessageRole;
+use App\Models\Language;
 use App\Models\Message;
 use App\Models\Session;
 use App\Models\TrainingExample;
@@ -36,6 +37,7 @@ it('handles a successful voice training request', function () {
 
     Storage::fake('local');
     Process::fake();
+    $language = Language::factory()->english()->create();
 
     $profileEmbedding = array_replace(array_fill(0, 192, 0.0), [0 => 0.3, 1 => 0.4, 2 => 0.5]);
     $utteranceEmbedding = array_replace(array_fill(0, 192, 0.0), [0 => 0.31, 1 => 0.4, 2 => 0.49]);
@@ -58,6 +60,7 @@ it('handles a successful voice training request', function () {
 
     $response = $this->post('/api/training/chat', [
         'audio' => UploadedFile::fake()->createWithContent('turn.wav', 'laravel-training-audio'),
+        'language_id' => $language->id,
     ], [
         'Accept' => 'application/json',
     ]);
@@ -70,7 +73,9 @@ it('handles a successful voice training request', function () {
         ->assertJsonPath('raw_transcript', 'lara con')
         ->assertJsonPath('interpreted_text', 'Laracon')
         ->assertJsonPath('assistant_reply', 'That sounds great. Are you talking about the Laravel conference?')
+        ->assertJsonPath('session_language_id', $language->id)
         ->assertJsonPath('speaker_type', 'user')
+        ->assertJsonPath('user_message.language_id', $language->id)
         ->assertJsonPath('user_message.role', 'user')
         ->assertJsonPath('user_message.speaker_type', 'user')
         ->assertJsonPath('assistant_message.role', 'assistant')
@@ -90,8 +95,11 @@ it('handles a successful voice training request', function () {
     expect((string) $response->json('audio_path'))->toEndWith('.wav');
     Storage::disk('local')->assertExists((string) $response->json('audio_path'));
     expect($session)->not->toBeNull();
+    expect($session?->language_id)->toBe($language->id);
     expect($session?->mode)->toBe(SessionMode::Training);
     expect($session?->messages)->toHaveCount(2);
+    expect($session?->messages[0]->language_id)->toBe($language->id);
+    expect(TrainingExample::query()->sole()->language_id)->toBe($language->id);
     expect($session?->messages->pluck('role')->all())->toBe([
         MessageRole::User,
         MessageRole::Assistant,
@@ -121,8 +129,11 @@ it('accepts typed fallback training requests without audio', function () {
     TrainingInterpretationAgent::fake(['pest-e2e']);
     TrainingAssistantReplyAgent::fake(['I know that package. What are you building with it?']);
 
+    $language = Language::factory()->romanian()->create();
+
     $response = $this->postJson('/api/training/chat', [
         'typed_message' => 'pest e two e',
+        'language_id' => $language->id,
     ]);
 
     $session = Session::query()->first();
@@ -133,11 +144,14 @@ it('accepts typed fallback training requests without audio', function () {
         ->assertJsonPath('transcript_confidence', 1)
         ->assertJsonPath('interpreted_text', 'pest-e2e')
         ->assertJsonPath('session_id', $session?->id)
+        ->assertJsonPath('session_language_id', $language->id)
         ->assertJsonPath('user_message.confirmation_type', 'accepted')
+        ->assertJsonPath('user_message.language_id', $language->id)
         ->assertJsonPath('user_message.transcript_confidence', 1)
         ->assertJsonPath('audio_path', null);
 
     expect(TrainingExample::query()->sole()->confirmation_type)->toBe(TrainingExampleConfirmationType::Accepted);
+    expect(TrainingExample::query()->sole()->language_id)->toBe($language->id);
 
     Transcription::assertNothingGenerated();
 });

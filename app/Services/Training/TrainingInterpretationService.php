@@ -18,11 +18,17 @@ class TrainingInterpretationService
      * @param  array<int, string>  $contextHints
      * @return array{interpreted_text: string, raw_response: array<string, mixed>}
      */
-    public function interpret(string $rawTranscript, array $history = [], ?string $sessionSubject = null, array $contextHints = []): array
-    {
+    public function interpret(
+        string $rawTranscript,
+        array $history = [],
+        ?string $sessionSubject = null,
+        array $contextHints = [],
+        ?int $languageId = null,
+    ): array {
         $similarExamples = $this->retrieveSimilarTrainingExamplesService->search(
             $this->buildRetrievalQuery($rawTranscript, $sessionSubject, $contextHints),
             $this->retrievalLimit(),
+            languageId: $languageId,
         );
 
         $provider = (string) config('training.interpretation.provider');

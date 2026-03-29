@@ -21,6 +21,7 @@ class SessionFactory extends Factory
     {
         return [
             'user_id' => User::factory(),
+            'language_id' => null,
             'mode' => SessionMode::Training,
             'subject' => fake()->optional()->sentence(3),
         ];

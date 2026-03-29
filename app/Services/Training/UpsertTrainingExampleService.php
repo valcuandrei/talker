@@ -39,6 +39,7 @@ class UpsertTrainingExampleService
         $trainingExample = $message->trainingExample()->updateOrCreate(
             [],
             [
+                'language_id' => $message->language_id,
                 'notes' => $notes ?? $existingTrainingExample?->notes,
                 'metadata' => $this->normalizeMetadata($mergedMetadata),
                 'confirmation_type' => $confirmationType,

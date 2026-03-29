@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 #[Fillable([
     'user_id',
+    'language_id',
     'mode',
     'subject',
 ])]
@@ -27,6 +28,11 @@ class Session extends EloquentModel
         return $this->belongsTo(User::class);
     }
 
+    public function language(): BelongsTo
+    {
+        return $this->belongsTo(Language::class);
+    }
+
     public function messages(): HasMany
     {
         return $this->hasMany(Message::class)->orderBy('id');
@@ -38,6 +44,7 @@ class Session extends EloquentModel
     protected function casts(): array
     {
         return [
+            'language_id' => 'integer',
             'mode' => SessionMode::class,
         ];
     }

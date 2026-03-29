@@ -21,6 +21,7 @@ class TrainingExampleFactory extends Factory
     {
         return [
             'message_id' => Message::factory(),
+            'language_id' => null,
             'notes' => fake()->optional()->sentence(),
             'metadata' => [
                 'source' => 'factory',

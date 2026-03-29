@@ -33,6 +33,7 @@ class TrainingChatRequest extends FormRequest
             'typed_message' => ['nullable', 'required_without:audio', 'string'],
             'session_id' => ['nullable', 'integer', 'exists:chat_sessions,id'],
             'subject' => ['nullable', 'string', 'max:255'],
+            'language_id' => ['nullable', 'integer', 'exists:languages,id'],
             'context_profile_id' => ['nullable', 'integer', 'min:1'],
         ];
     }
@@ -43,6 +44,7 @@ class TrainingChatRequest extends FormRequest
      *     typed_message: string|null,
      *     session_id: int|null,
      *     subject: string|null,
+     *     language_id: int|null,
      *     context_profile_id: int|null
      * }
      */
@@ -55,6 +57,7 @@ class TrainingChatRequest extends FormRequest
             'typed_message' => $validated['typed_message'] ?? null,
             'session_id' => $validated['session_id'] ?? null,
             'subject' => $validated['subject'] ?? null,
+            'language_id' => $validated['language_id'] ?? null,
             'context_profile_id' => $validated['context_profile_id'] ?? null,
         ];
     }

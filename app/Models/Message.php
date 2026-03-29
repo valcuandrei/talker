@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 
 #[Fillable([
     'session_id',
+    'language_id',
     'reply_to_message_id',
     'role',
     'content',
@@ -33,6 +34,11 @@ class Message extends EloquentModel
     public function session(): BelongsTo
     {
         return $this->belongsTo(Session::class);
+    }
+
+    public function language(): BelongsTo
+    {
+        return $this->belongsTo(Language::class);
     }
 
     public function replyToMessage(): BelongsTo
@@ -63,6 +69,7 @@ class Message extends EloquentModel
     {
         return [
             'role' => MessageRole::class,
+            'language_id' => 'integer',
             'speaker_type' => SpeakerType::class,
             'speaker_confidence' => 'float',
             'metadata' => 'array',

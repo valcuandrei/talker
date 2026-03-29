@@ -29,9 +29,11 @@ it('interprets a rough transcript through the laravel ai sdk with openai', funct
     $this->mock(RetrieveSimilarTrainingExamplesService::class, function (MockInterface $mock) use ($similarExample): void {
         $mock->shouldReceive('search')
             ->once()
-            ->withArgs(function (string $query, int $limit): bool {
+            ->withArgs(function (string $query, int $limit, ?float $minSimilarity = null, ?int $languageId = null): bool {
                 return $query === "Raw transcript:\nlara con\n\nSession subject:\nLaravel conferences\n\nContext hints:\nContext profile id: 42"
-                    && $limit === 5;
+                    && $limit === 5
+                    && $minSimilarity === null
+                    && $languageId === null;
             })
             ->andReturn(new Collection([$similarExample]));
     });

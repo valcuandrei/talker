@@ -22,6 +22,9 @@ class StoreTrainingSessionRequest extends FormRequest
      */
     public function rules(): array
     {
-        return ['subject' => ['nullable', 'string', 'max:255']];
+        return [
+            'subject' => ['nullable', 'string', 'max:255'],
+            'language_id' => ['nullable', 'integer', 'exists:languages,id'],
+        ];
     }
 }

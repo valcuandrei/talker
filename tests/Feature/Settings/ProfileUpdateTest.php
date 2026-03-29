@@ -1,25 +1,43 @@
 <?php
 
+use App\Models\Language;
 use App\Models\User;
+use Inertia\Testing\AssertableInertia as Assert;
 
 test('profile page is displayed', function () {
-    $user = User::factory()->create();
+    $english = Language::factory()->english()->create();
+    $romanian = Language::factory()->romanian()->create();
+    $user = User::factory()->create([
+        'default_language_id' => $english->id,
+    ]);
+    $user->languages()->sync([$english->id, $romanian->id]);
 
     $response = $this
         ->actingAs($user)
         ->get(route('profile.edit'));
 
-    $response->assertOk();
+    $response
+        ->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->component('settings/Profile')
+            ->where('defaultLanguageId', $english->id)
+            ->where('spokenLanguageIds', [$english->id, $romanian->id])
+            ->has('languages', 2),
+        );
 });
 
 test('profile information can be updated', function () {
+    $english = Language::factory()->english()->create();
+    $romanian = Language::factory()->romanian()->create();
     $user = User::factory()->create();
 
     $response = $this
         ->actingAs($user)
         ->patch(route('profile.update'), [
+            'default_language_id' => $romanian->id,
             'name' => 'Test User',
             'email' => 'test@example.com',
+            'spoken_language_ids' => [$english->id],
         ]);
 
     $response
@@ -29,8 +47,10 @@ test('profile information can be updated', function () {
     $user->refresh();
 
     expect($user->name)->toBe('Test User');
+    expect($user->default_language_id)->toBe($romanian->id);
     expect($user->email)->toBe('test@example.com');
     expect($user->email_verified_at)->toBeNull();
+    expect($user->languages()->pluck('languages.id')->sort()->values()->all())->toBe([$english->id, $romanian->id]);
 });
 
 test('email verification status is unchanged when the email address is unchanged', function () {

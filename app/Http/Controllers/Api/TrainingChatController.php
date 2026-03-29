@@ -23,6 +23,7 @@ class TrainingChatController extends Controller
                 typedMessage: $payload['typed_message'],
                 sessionId: $payload['session_id'],
                 subject: $payload['subject'],
+                languageId: $payload['language_id'],
                 contextProfileId: $payload['context_profile_id'],
                 userId: $request->user()?->getAuthIdentifier(),
             );

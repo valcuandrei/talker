@@ -3,6 +3,7 @@
 namespace App\Services\Training;
 
 use App\MessageRole;
+use App\Models\Language;
 use App\Models\Message;
 use App\Models\Session;
 use App\SessionMode;
@@ -34,6 +35,8 @@ class TrainingSessionData
                 'messages.assistantReply',
                 'messages.trainingExample',
                 'messages.voiceProfile',
+                'messages.language',
+                'language',
             ])
             ->find($sessionId);
 
@@ -62,6 +65,7 @@ class TrainingSessionData
     {
         $session->loadMissing([
             'messages.trainingExample',
+            'language',
         ]);
 
         $messages = $session->messages;
@@ -70,6 +74,8 @@ class TrainingSessionData
         return [
             'id' => $session->id,
             'subject' => $session->subject,
+            'language_id' => $session->language_id,
+            'language' => $this->serializeLanguage($session->language),
             'turns_count' => $userMessages->count(),
             'saved_examples_count' => $userMessages->filter(fn (Message $message): bool => $message->trainingExample !== null)->count(),
             'last_message_preview' => $messages->last()?->content,
@@ -86,6 +92,8 @@ class TrainingSessionData
             'messages.assistantReply',
             'messages.trainingExample',
             'messages.voiceProfile',
+            'messages.language',
+            'language',
         ]);
 
         $userMessages = $session->messages->where('role', MessageRole::User)->values();
@@ -93,6 +101,8 @@ class TrainingSessionData
         return [
             'id' => $session->id,
             'subject' => $session->subject,
+            'language_id' => $session->language_id,
+            'language' => $this->serializeLanguage($session->language),
             'turns_count' => $userMessages->count(),
             'saved_examples_count' => $userMessages->filter(fn (Message $message): bool => $message->trainingExample !== null)->count(),
             'turns' => $userMessages->map(function (Message $message): array {
@@ -100,6 +110,8 @@ class TrainingSessionData
                     'id' => $message->id,
                     'user_message_id' => $message->id,
                     'assistant_message_id' => $message->assistantReply?->id,
+                    'language_id' => $message->language_id,
+                    'language' => $this->serializeLanguage($message->language),
                     'raw_transcript' => $message->raw_transcript,
                     'interpreted_text' => $message->interpreted_text,
                     'correction' => $message->content,
@@ -129,5 +141,23 @@ class TrainingSessionData
         }
 
         return max(0.0, min(1.0, (float) $transcriptConfidence));
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function serializeLanguage(?Language $language): ?array
+    {
+        if (! $language) {
+            return null;
+        }
+
+        return [
+            'id' => $language->id,
+            'code' => $language->code,
+            'name' => $language->name,
+            'native_name' => $language->native_name,
+            'flag_emoji' => $language->flag_emoji,
+        ];
     }
 }

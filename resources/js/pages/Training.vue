@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Head } from '@inertiajs/vue3';
+import { Head, usePage } from '@inertiajs/vue3';
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { Mic, Square, Trash2, Type, Volume2 } from 'lucide-vue-next';
 import TrainingChatController from '@/actions/App/Http/Controllers/Api/TrainingChatController';
@@ -20,8 +20,17 @@ import type { BreadcrumbItem } from '@/types';
 type ConfirmationType = 'pending' | 'accepted' | 'corrected';
 type SpeakerType = 'user' | 'other' | 'unknown';
 
+type LanguageOption = {
+    id: number;
+    code: string;
+    name: string;
+    native_name: string;
+    flag_emoji: string | null;
+};
+
 type ChatSuccess = {
     session_id: number;
+    session_language_id: number | null;
     raw_transcript: string;
     transcript_confidence: number | null;
     interpreted_text: string | null;
@@ -32,6 +41,7 @@ type ChatSuccess = {
     user_message: {
         id: number;
         content: string;
+        language_id: number | null;
         is_corrected: boolean;
         confirmation_type: ConfirmationType | null;
         transcript_confidence: number | null;
@@ -80,6 +90,7 @@ type AcceptTrainingExampleSuccess = {
 type CreateSessionSuccess = {
     data: {
         id: number;
+        language_id: number | null;
         mode: string;
         subject: string | null;
     };
@@ -88,6 +99,8 @@ type CreateSessionSuccess = {
 type SessionSummary = {
     id: number;
     subject: string | null;
+    language_id: number | null;
+    language: LanguageOption | null;
     turns_count: number;
     saved_examples_count: number;
     last_message_preview: string | null;
@@ -102,12 +115,16 @@ type SessionDetailSuccess = {
     data: {
         id: number;
         subject: string | null;
+        language_id: number | null;
+        language: LanguageOption | null;
         turns_count: number;
         saved_examples_count: number;
         turns: {
             id: number;
             user_message_id: number;
             assistant_message_id: number | null;
+            language_id: number | null;
+            language: LanguageOption | null;
             raw_transcript: string | null;
             interpreted_text: string | null;
             correction: string;
@@ -183,6 +200,8 @@ type TrainingTurn = {
     audioUrl: string | null;
     audioPath: string | null;
     transcriptConfidence: number | null;
+    languageId: number | null;
+    language: LanguageOption | null;
     speakerType: SpeakerType;
     speakerConfidence: number | null;
     voiceProfileId: number | null;
@@ -202,10 +221,15 @@ const breadcrumbs: BreadcrumbItem[] = [
     { title: 'Training Mode', href: training() },
 ];
 
+const page = usePage<{ languages: LanguageOption[]; defaultLanguageId: number | null }>();
+const availableLanguages = computed(() => page.props.languages ?? []);
+const initialLanguageId = computed(() => page.props.defaultLanguageId ?? availableLanguages.value[0]?.id ?? null);
+
 const turns = reactive<TrainingTurn[]>([]);
 const typedFallback = ref('');
 const sessionId = ref<number | null>(null);
 const sessionSubject = ref('');
+const sessionLanguageId = ref<number | null>(initialLanguageId.value);
 const generalError = ref<string | null>(null);
 const typedFallbackError = ref<string | null>(null);
 const sessionError = ref<string | null>(null);
@@ -276,6 +300,7 @@ const sessionSummary = computed(() => [
 ]);
 const activeSessionSummary = computed(() => sessions.value.find((candidate) => candidate.id === sessionId.value) ?? null);
 const sessionSelectValue = computed(() => (sessionId.value === null ? '' : String(sessionId.value)));
+const sessionLanguageSelectValue = computed(() => (sessionLanguageId.value === null ? '' : String(sessionLanguageId.value)));
 const canManageSessions = computed(() => !isSending.value && !isRecording.value && !isPreparingRecording.value);
 const currentEnrollmentProfile = computed(() => draftVoiceProfile.value ?? activeVoiceProfile.value);
 const enrollmentProgressLabel = computed(() => {
@@ -330,6 +355,7 @@ function clearActiveSession(options: { clearSubject?: boolean } = {}): void {
     sessionId.value = null;
     savedExamplesCount.value = 0;
     typedFallback.value = '';
+    sessionLanguageId.value = initialLanguageId.value;
     replaceTurns([]);
 
     if (options.clearSubject ?? true) {
@@ -435,9 +461,18 @@ function transcriptConfidenceLabel(transcriptConfidence: number | null): string 
     return `${Math.round(transcriptConfidence * 100)}% confidence`;
 }
 
+function languageLabel(language: LanguageOption | null | undefined): string {
+    if (!language) {
+        return 'Unspecified';
+    }
+
+    return [language.flag_emoji, language.native_name, `(${language.code})`].filter(Boolean).join(' ');
+}
+
 function applySessionDetail(session: SessionDetailSuccess['data']): void {
     sessionId.value = session.id;
     sessionSubject.value = session.subject ?? '';
+    sessionLanguageId.value = session.language_id ?? initialLanguageId.value;
     savedExamplesCount.value = session.saved_examples_count;
     typedFallback.value = '';
 
@@ -453,6 +488,8 @@ function applySessionDetail(session: SessionDetailSuccess['data']): void {
             audioUrl: null,
             audioPath: turn.audio_path,
             transcriptConfidence: turn.transcript_confidence,
+            languageId: turn.language_id,
+            language: turn.language,
             speakerType: turn.speaker_type ?? 'unknown',
             speakerConfidence: turn.speaker_confidence,
             voiceProfileId: turn.voice_profile_id,
@@ -551,6 +588,7 @@ async function createSession(): Promise<void> {
             },
             body: JSON.stringify({
                 subject: sessionSubject.value.trim() || null,
+                language_id: sessionLanguageId.value,
             }),
         });
 
@@ -562,6 +600,7 @@ async function createSession(): Promise<void> {
 
         clearActiveSession({ clearSubject: false });
         sessionId.value = (payload as CreateSessionSuccess).data.id;
+        sessionLanguageId.value = (payload as CreateSessionSuccess).data.language_id ?? sessionLanguageId.value;
         sessionSubject.value = (payload as CreateSessionSuccess).data.subject ?? sessionSubject.value.trim();
         await loadSessions(sessionId.value);
     } catch (error) {
@@ -924,6 +963,10 @@ async function submitAudioTurn(audioBlob: Blob | File, audioUrl: string): Promis
         formData.append('subject', sessionSubject.value.trim());
     }
 
+    if (sessionLanguageId.value !== null) {
+        formData.append('language_id', String(sessionLanguageId.value));
+    }
+
     try {
         const response = await fetch(TrainingChatController.url(), {
             method: 'POST',
@@ -963,6 +1006,7 @@ async function submitTypedTurn(message: string): Promise<void> {
                 typed_message: message,
                 session_id: sessionId.value,
                 subject: sessionSubject.value.trim() || null,
+                language_id: sessionLanguageId.value,
             }),
         });
 
@@ -985,6 +1029,7 @@ async function submitTypedTurn(message: string): Promise<void> {
 function pushTurn(turn: ChatSuccess, audioUrl: string | null): void {
     sessionId.value = turn.session_id;
     sessionSubject.value = sessionSubject.value.trim();
+    sessionLanguageId.value = turn.session_language_id ?? sessionLanguageId.value;
 
     if (turn.user_message.confirmation_type !== null) {
         savedExamplesCount.value += 1;
@@ -1001,6 +1046,8 @@ function pushTurn(turn: ChatSuccess, audioUrl: string | null): void {
         audioUrl,
         audioPath: turn.audio_path,
         transcriptConfidence: turn.user_message.transcript_confidence,
+        languageId: turn.user_message.language_id,
+        language: availableLanguages.value.find((language) => language.id === turn.user_message.language_id) ?? null,
         speakerType: turn.user_message.speaker_type ?? turn.speaker_type,
         speakerConfidence: turn.user_message.speaker_confidence ?? turn.speaker_confidence,
         voiceProfileId: null,
@@ -1190,6 +1237,7 @@ async function updateSession(): Promise<void> {
             },
             body: JSON.stringify({
                 subject: sessionSubject.value.trim() || null,
+                language_id: sessionLanguageId.value,
             }),
         });
 
@@ -1249,6 +1297,12 @@ async function handleSessionSelection(event: Event): Promise<void> {
     }
 
     await loadSession(Number(target.value));
+}
+
+function handleSessionLanguageSelection(event: Event): void {
+    const target = event.target as HTMLSelectElement;
+
+    sessionLanguageId.value = target.value === '' ? null : Number(target.value);
 }
 
 onMounted(() => {
@@ -1312,7 +1366,7 @@ onBeforeUnmount(() => {
                                         >
                                             <option value="" class="text-slate-950">New draft session</option>
                                             <option v-for="session in sessions" :key="session.id" :value="session.id" class="text-slate-950">
-                                                #{{ session.id }} · {{ session.subject || 'Untitled session' }} · {{ session.turns_count }} turns
+                                                #{{ session.id }} · {{ session.subject || 'Untitled session' }} · {{ session.turns_count }} turns · {{ languageLabel(session.language) }}
                                             </option>
                                         </select>
                                         <p class="text-sm text-white/70">
@@ -1332,6 +1386,21 @@ onBeforeUnmount(() => {
                                         placeholder="Laravel, Marvel, daily life, Laracon..."
                                     />
                                     <InputError :message="sessionError ?? undefined" />
+                                </div>
+
+                                <div class="mt-4 grid gap-2">
+                                    <Label for="session-language" class="text-white">Session language</Label>
+                                    <select
+                                        id="session-language"
+                                        :value="sessionLanguageSelectValue"
+                                        class="h-10 rounded-xl border border-white/20 bg-white/10 px-3 text-sm text-white outline-none transition focus-visible:border-white/40"
+                                        @change="handleSessionLanguageSelection"
+                                    >
+                                        <option value="" class="text-slate-950">Use default</option>
+                                        <option v-for="language in availableLanguages" :key="language.id" :value="language.id" class="text-slate-950">
+                                            {{ languageLabel(language) }}
+                                        </option>
+                                    </select>
                                 </div>
 
                                 <div class="mt-4 flex flex-wrap items-center gap-3">
@@ -1358,7 +1427,11 @@ onBeforeUnmount(() => {
                                         Delete session
                                     </Button>
                                     <p class="text-sm text-white/70">
-                                        {{ sessionId ? `Active session #${sessionId}${sessionSubject ? ` • ${sessionSubject}` : ''}` : 'Create a session now, select one from the list, or let the first turn create one automatically.' }}
+                                        {{
+                                            sessionId
+                                                ? `Active session #${sessionId}${sessionSubject ? ` • ${sessionSubject}` : ''}${sessionLanguageId ? ` • ${languageLabel(availableLanguages.find((language) => language.id === sessionLanguageId) ?? null)}` : ''}`
+                                                : 'Create a session now, select one from the list, or let the first turn create one automatically.'
+                                        }}
                                     </p>
                                 </div>
                                 <p v-if="activeSessionSummary?.last_message_preview" class="mt-3 text-sm text-white/70">

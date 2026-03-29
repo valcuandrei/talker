@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 #[Fillable([
     'message_id',
+    'language_id',
     'notes',
     'metadata',
     'confirmation_type',
@@ -27,6 +28,11 @@ class TrainingExample extends Model
     public function message(): BelongsTo
     {
         return $this->belongsTo(Message::class);
+    }
+
+    public function language(): BelongsTo
+    {
+        return $this->belongsTo(Language::class);
     }
 
     public function scopeCorrected(Builder $query): Builder
@@ -53,6 +59,7 @@ class TrainingExample extends Model
     {
         return [
             'metadata' => 'array',
+            'language_id' => 'integer',
             'confirmation_type' => TrainingExampleConfirmationType::class,
             'embedding' => 'array',
         ];

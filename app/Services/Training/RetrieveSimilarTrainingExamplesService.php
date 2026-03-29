@@ -16,15 +16,15 @@ class RetrieveSimilarTrainingExamplesService
     /**
      * @return Collection<int, TrainingExample>
      */
-    public function search(string $queryText, ?int $limit = null, ?float $minSimilarity = null): Collection
+    public function search(string $queryText, ?int $limit = null, ?float $minSimilarity = null, ?int $languageId = null): Collection
     {
         $queryEmbedding = $this->embeddings->generate($queryText);
         $limit ??= (int) config('training.embeddings.default_limit', 5);
         $minSimilarity ??= (float) config('training.embeddings.min_similarity', 0.6);
 
         return $this->supportsVectorSearch()
-            ? $this->searchWithPgvector($queryEmbedding, $limit, $minSimilarity)
-            : $this->searchInMemory($queryEmbedding, $limit, $minSimilarity);
+            ? $this->searchWithPgvector($queryEmbedding, $limit, $minSimilarity, $languageId)
+            : $this->searchInMemory($queryEmbedding, $limit, $minSimilarity, $languageId);
     }
 
     private function supportsVectorSearch(): bool
@@ -42,7 +42,7 @@ class RetrieveSimilarTrainingExamplesService
      * @param  array<int, float>  $queryEmbedding
      * @return Collection<int, TrainingExample>
      */
-    private function searchWithPgvector(array $queryEmbedding, int $limit, float $minSimilarity): Collection
+    private function searchWithPgvector(array $queryEmbedding, int $limit, float $minSimilarity, ?int $languageId): Collection
     {
         /** @var Collection<int, TrainingExample> $results */
         $results = TrainingExample::query()
@@ -51,6 +51,11 @@ class RetrieveSimilarTrainingExamplesService
             ->selectVectorDistance('embedding', $queryEmbedding, as: 'distance')
             ->whereNotNull('embedding')
             ->trustedMemory()
+            ->when(
+                $languageId !== null,
+                fn ($query) => $query->where('language_id', $languageId),
+                fn ($query) => $query->whereNull('language_id'),
+            )
             ->whereVectorSimilarTo('embedding', $queryEmbedding, $minSimilarity)
             ->limit($limit)
             ->get();
@@ -62,13 +67,18 @@ class RetrieveSimilarTrainingExamplesService
      * @param  array<int, float>  $queryEmbedding
      * @return Collection<int, TrainingExample>
      */
-    private function searchInMemory(array $queryEmbedding, int $limit, float $minSimilarity): Collection
+    private function searchInMemory(array $queryEmbedding, int $limit, float $minSimilarity, ?int $languageId): Collection
     {
         /** @var Collection<int, TrainingExample> $trainingExamples */
         $trainingExamples = TrainingExample::query()
             ->with(['message.session'])
             ->whereNotNull('embedding')
             ->trustedMemory()
+            ->when(
+                $languageId !== null,
+                fn ($query) => $query->where('language_id', $languageId),
+                fn ($query) => $query->whereNull('language_id'),
+            )
             ->get();
 
         return $this->rankMatches($trainingExamples, $queryEmbedding, $limit, $minSimilarity);

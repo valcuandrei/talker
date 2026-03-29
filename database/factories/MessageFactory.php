@@ -25,6 +25,7 @@ class MessageFactory extends Factory
 
         return [
             'session_id' => Session::factory(),
+            'language_id' => null,
             'reply_to_message_id' => null,
             'role' => MessageRole::User,
             'content' => $interpretedText ?? fake()->sentence(),
@@ -57,6 +58,8 @@ class MessageFactory extends Factory
     {
         return $this->state(fn (): array => [
             'reply_to_message_id' => $message->id,
+            'session_id' => $message->session_id,
+            'language_id' => $message->language_id,
         ]);
     }
 

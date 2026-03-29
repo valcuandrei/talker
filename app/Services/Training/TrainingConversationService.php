@@ -5,6 +5,7 @@ namespace App\Services\Training;
 use App\MessageRole;
 use App\Models\Message;
 use App\Models\Session;
+use App\Services\Language\ResolveLanguageService;
 use App\Services\Voice\SpeakerVerificationService;
 use App\SessionMode;
 use App\SpeakerType;
@@ -22,6 +23,7 @@ class TrainingConversationService
         private readonly TrainingAssistantReplyService $trainingAssistantReplyService,
         private readonly TranscriptConfidenceEstimator $transcriptConfidenceEstimator,
         private readonly UpsertTrainingExampleService $upsertTrainingExampleService,
+        private readonly ResolveLanguageService $resolveLanguageService,
     ) {}
 
     /**
@@ -32,6 +34,7 @@ class TrainingConversationService
      *     interpreted_text: string|null,
      *     assistant_reply: string,
      *     audio_path: string|null,
+     *     session_language_id: int|null,
      *     speaker_type: string,
      *     speaker_confidence: float|null,
      *     user_message: array<string, mixed>,
@@ -44,6 +47,7 @@ class TrainingConversationService
         ?string $typedMessage,
         ?int $sessionId = null,
         ?string $subject = null,
+        ?int $languageId = null,
         ?int $contextProfileId = null,
         ?int $userId = null,
     ): array {
@@ -51,6 +55,7 @@ class TrainingConversationService
             sessionId: $sessionId,
             userId: $userId,
             subject: $subject,
+            languageId: $languageId,
         );
 
         $canonicalHistory = $this->canonicalHistory($session);
@@ -71,6 +76,7 @@ class TrainingConversationService
                 $canonicalHistory,
                 $session->subject,
                 $this->contextHints($contextProfileId),
+                $session->language_id,
             )
             : [
                 'interpreted_text' => null,
@@ -94,6 +100,7 @@ class TrainingConversationService
         ], fn (mixed $value): bool => $value !== null);
 
         $userMessage = $session->messages()->create([
+            'language_id' => $session->language_id,
             'role' => MessageRole::User,
             'content' => $shouldInterpret ? $interpretation['interpreted_text'] : $transcription['text'],
             'raw_transcript' => $transcription['text'],
@@ -129,6 +136,7 @@ class TrainingConversationService
 
         $assistantMessage = $assistantReply
             ? $session->messages()->create([
+                'language_id' => $session->language_id,
                 'reply_to_message_id' => $userMessage->id,
                 'role' => MessageRole::Assistant,
                 'content' => $assistantReply['assistant_reply'],
@@ -142,6 +150,7 @@ class TrainingConversationService
             'interpreted_text' => $interpretation['interpreted_text'],
             'assistant_reply' => $assistantReply['assistant_reply'] ?? '',
             'audio_path' => $transcription['audio_path'],
+            'session_language_id' => $session->language_id,
             'speaker_type' => $speakerVerification['speaker_type']->value,
             'speaker_confidence' => $speakerVerification['speaker_confidence'],
             'user_message' => $this->serializeMessage($userMessage),
@@ -163,7 +172,7 @@ class TrainingConversationService
         return $response;
     }
 
-    private function resolveSession(?int $sessionId, ?int $userId, ?string $subject): Session
+    private function resolveSession(?int $sessionId, ?int $userId, ?string $subject, ?int $languageId): Session
     {
         if ($sessionId !== null) {
             /** @var Session|null $session */
@@ -173,8 +182,28 @@ class TrainingConversationService
                 throw new RuntimeException('The selected training session could not be found.');
             }
 
+            $updates = [];
+
             if (filled($subject) && blank($session->subject)) {
-                $session->forceFill(['subject' => $subject])->save();
+                $updates['subject'] = $subject;
+            }
+
+            $resolvedLanguageId = $languageId !== null
+                ? $this->resolveLanguageService->forUser($userId, $languageId)
+                : null;
+
+            if ($resolvedLanguageId !== null && $session->language_id !== $resolvedLanguageId) {
+                $updates['language_id'] = $resolvedLanguageId;
+            } elseif ($session->language_id === null && $languageId === null) {
+                $fallbackLanguageId = $this->resolveLanguageService->forUser($userId);
+
+                if ($fallbackLanguageId !== null) {
+                    $updates['language_id'] = $fallbackLanguageId;
+                }
+            }
+
+            if ($updates !== []) {
+                $session->forceFill($updates)->save();
             }
 
             return $session;
@@ -182,6 +211,7 @@ class TrainingConversationService
 
         return Session::query()->create([
             'user_id' => $userId,
+            'language_id' => $this->resolveLanguageService->forUser($userId, $languageId),
             'mode' => SessionMode::Training,
             'subject' => $subject,
         ]);
@@ -224,6 +254,7 @@ class TrainingConversationService
         return [
             'id' => $message->id,
             'session_id' => $message->session_id,
+            'language_id' => $message->language_id,
             'reply_to_message_id' => $message->reply_to_message_id,
             'role' => $message->role->value,
             'content' => $message->content,

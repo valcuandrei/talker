@@ -17,6 +17,9 @@ trait ProfileValidationRules
         return [
             'name' => $this->nameRules(),
             'email' => $this->emailRules($userId),
+            'default_language_id' => ['nullable', 'integer', 'exists:languages,id'],
+            'spoken_language_ids' => ['nullable', 'array'],
+            'spoken_language_ids.*' => ['integer', 'distinct', 'exists:languages,id'],
         ];
     }
 
