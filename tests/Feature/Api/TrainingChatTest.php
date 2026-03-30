@@ -12,6 +12,7 @@ use App\Services\Training\AudioTranscriptionService;
 use App\SessionMode;
 use App\TrainingExampleConfirmationType;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Storage;
@@ -40,7 +41,8 @@ it('handles a successful voice training request', function () {
     $language = Language::factory()->english()->create();
 
     $profileEmbedding = array_replace(array_fill(0, 192, 0.0), [0 => 0.3, 1 => 0.4, 2 => 0.5]);
-    $utteranceEmbedding = array_replace(array_fill(0, 192, 0.0), [0 => 0.31, 1 => 0.4, 2 => 0.49]);
+    $speakerUtteranceEmbedding = array_replace(array_fill(0, 192, 0.0), [0 => 0.31, 1 => 0.4, 2 => 0.49]);
+    $audioContentEmbedding = array_replace(array_fill(0, 768, 0.0), [0 => 0.17, 1 => 0.23, 2 => 0.91]);
 
     VoiceProfile::factory()->active()->create([
         'user_id' => null,
@@ -49,7 +51,14 @@ it('handles a successful voice training request', function () {
     Http::fake([
         'http://voice.test/verify' => Http::response([
             'similarity' => 0.91,
-            'utterance_embedding' => $utteranceEmbedding,
+            'utterance_embedding' => $speakerUtteranceEmbedding,
+        ]),
+        'http://voice.test/embed-utterance' => Http::response([
+            'embedding' => $audioContentEmbedding,
+            'duration_ms' => 1240,
+            'dimensions' => 768,
+            'provider' => 'torchaudio',
+            'model' => 'hubert-base-ls960',
         ]),
     ]);
 
@@ -83,6 +92,7 @@ it('handles a successful voice training request', function () {
         ->assertJsonPath('debug.transcription.text', 'lara con')
         ->assertJsonPath('debug.transcription.model', 'gpt-4o-transcribe')
         ->assertJsonPath('debug.speaker_verification.speaker_type', 'user')
+        ->assertJsonPath('debug.utterance_embedding.model', 'hubert-base-ls960')
         ->assertJsonPath('debug.interpretation.model', 'gpt-4.1-mini')
         ->assertJsonPath('debug.assistant.model', 'gpt-4.1-mini');
 
@@ -99,12 +109,22 @@ it('handles a successful voice training request', function () {
     expect($session?->mode)->toBe(SessionMode::Training);
     expect($session?->messages)->toHaveCount(2);
     expect($session?->messages[0]->language_id)->toBe($language->id);
+    expect($session?->messages[0]->utterance_embedding)->toHaveCount(768);
     expect(TrainingExample::query()->sole()->language_id)->toBe($language->id);
     expect($session?->messages->pluck('role')->all())->toBe([
         MessageRole::User,
         MessageRole::Assistant,
     ]);
     expect($session?->messages[1]->reply_to_message_id)->toBe($session?->messages[0]->id);
+    expect(DB::scalar("
+        SELECT format_type(a.atttypid, a.atttypmod)
+        FROM pg_attribute a
+        INNER JOIN pg_class c ON c.oid = a.attrelid
+        WHERE c.relname = 'messages'
+          AND a.attname = 'utterance_embedding'
+          AND a.attnum > 0
+          AND NOT a.attisdropped
+    "))->toBe('vector(768)');
 
     Transcription::assertGenerated(function (TranscriptionPrompt $prompt) {
         return $prompt->model === 'gpt-4o-transcribe';
@@ -117,6 +137,8 @@ it('handles a successful voice training request', function () {
     TrainingAssistantReplyAgent::assertPrompted(function (AgentPrompt $prompt) {
         return $prompt->prompt === 'Laracon';
     });
+
+    Http::assertSentCount(2);
 });
 
 it('accepts typed fallback training requests without audio', function () {
@@ -152,8 +174,57 @@ it('accepts typed fallback training requests without audio', function () {
 
     expect(TrainingExample::query()->sole()->confirmation_type)->toBe(TrainingExampleConfirmationType::Accepted);
     expect(TrainingExample::query()->sole()->language_id)->toBe($language->id);
+    expect(Message::query()->where('role', MessageRole::User)->sole()->utterance_embedding)->toBeNull();
 
     Transcription::assertNothingGenerated();
+});
+
+it('continues the training request when utterance embedding generation fails', function () {
+    config()->set('ai.providers.openai.key', 'test-key');
+    config()->set('training.transcription.provider', 'openai');
+    config()->set('training.transcription.model', 'gpt-4o-transcribe');
+    config()->set('training.interpretation.provider', 'openai');
+    config()->set('training.interpretation.model', 'gpt-4.1-mini');
+    config()->set('training.reply.provider', 'openai');
+    config()->set('training.reply.model', 'gpt-4.1-mini');
+    config()->set('training.audio.disk', 'local');
+    config()->set('speaker_verification.service_url', 'http://voice.test');
+    config()->set('speaker_verification.audio.disk', 'local');
+
+    Storage::fake('local');
+    Process::fake();
+
+    VoiceProfile::factory()->active()->create([
+        'user_id' => null,
+        'embedding' => array_replace(array_fill(0, 192, 0.0), [0 => 0.3, 1 => 0.4, 2 => 0.5]),
+    ]);
+
+    Http::fake([
+        'http://voice.test/verify' => Http::response([
+            'similarity' => 0.91,
+            'utterance_embedding' => array_replace(array_fill(0, 192, 0.0), [0 => 0.31, 1 => 0.4, 2 => 0.49]),
+        ]),
+        'http://voice.test/embed-utterance' => Http::failedConnection(),
+    ]);
+
+    Transcription::fake(['lara con']);
+    Embeddings::fake([[[0.11, 0.22, 0.33]]]);
+    TrainingInterpretationAgent::fake(['Laracon']);
+    TrainingAssistantReplyAgent::fake(['That sounds right.']);
+
+    $response = $this->post('/api/training/chat', [
+        'audio' => UploadedFile::fake()->createWithContent('turn.wav', 'utterance-embedding-service-failure'),
+    ], [
+        'Accept' => 'application/json',
+    ]);
+
+    $response
+        ->assertSuccessful()
+        ->assertJsonPath('speaker_type', 'user')
+        ->assertJsonPath('interpreted_text', 'Laracon')
+        ->assertJsonPath('debug.utterance_embedding.reason', 'service_failure');
+
+    expect(Message::query()->where('role', MessageRole::User)->sole()->utterance_embedding)->toBeNull();
 });
 
 it('auto-saves a new training example as accepted when transcript confidence is above the threshold', function () {

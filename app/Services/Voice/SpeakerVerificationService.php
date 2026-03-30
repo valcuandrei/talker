@@ -3,8 +3,10 @@
 namespace App\Services\Voice;
 
 use App\Models\VoiceProfile;
+use App\Models\VoiceSample;
 use App\SpeakerType;
 use Illuminate\Support\Facades\Storage;
+use InvalidArgumentException;
 use Throwable;
 
 class SpeakerVerificationService
@@ -61,7 +63,11 @@ class SpeakerVerificationService
             ];
         }
 
-        $similarity = $result['similarity'];
+        $similarity = $this->bestReferenceSimilarity(
+            $voiceProfile,
+            $result['similarity'],
+            $result['utterance_embedding'],
+        );
         $speakerType = $this->classifySimilarity($similarity);
 
         return [
@@ -71,6 +77,8 @@ class SpeakerVerificationService
             'utterance_embedding' => $result['utterance_embedding'],
             'raw_response' => [
                 ...$result['raw_response'],
+                'profile_similarity' => $result['similarity'],
+                'best_similarity' => $similarity,
                 'speaker_type' => $speakerType->value,
                 'voice_profile_id' => $speakerType === SpeakerType::User ? $voiceProfile->id : null,
             ],
@@ -104,6 +112,7 @@ class SpeakerVerificationService
     private function activeProfile(?int $userId = null): ?VoiceProfile
     {
         return VoiceProfile::query()
+            ->with('voiceSamples')
             ->when(
                 $userId !== null,
                 fn ($query) => $query->where('user_id', $userId),
@@ -129,5 +138,77 @@ class SpeakerVerificationService
         }
 
         return SpeakerType::Other;
+    }
+
+    /**
+     * @param  array<int, float>  $utteranceEmbedding
+     */
+    private function bestReferenceSimilarity(VoiceProfile $voiceProfile, ?float $profileSimilarity, array $utteranceEmbedding): ?float
+    {
+        $bestSimilarity = is_numeric($profileSimilarity) ? (float) $profileSimilarity : null;
+
+        if ($utteranceEmbedding === []) {
+            return $bestSimilarity;
+        }
+
+        foreach ($voiceProfile->voiceSamples as $voiceSample) {
+            $sampleSimilarity = $this->sampleSimilarity($voiceSample, $utteranceEmbedding);
+
+            if ($sampleSimilarity === null) {
+                continue;
+            }
+
+            $bestSimilarity = $bestSimilarity === null
+                ? $sampleSimilarity
+                : max($bestSimilarity, $sampleSimilarity);
+        }
+
+        return $bestSimilarity;
+    }
+
+    /**
+     * @param  array<int, float>  $utteranceEmbedding
+     */
+    private function sampleSimilarity(VoiceSample $voiceSample, array $utteranceEmbedding): ?float
+    {
+        if (! is_array($voiceSample->embedding) || $voiceSample->embedding === []) {
+            return null;
+        }
+
+        try {
+            return $this->cosineSimilarity($voiceSample->embedding, $utteranceEmbedding);
+        } catch (InvalidArgumentException) {
+            return null;
+        }
+    }
+
+    /**
+     * @param  array<int, float>  $left
+     * @param  array<int, float>  $right
+     */
+    private function cosineSimilarity(array $left, array $right): float
+    {
+        if ($left === [] || $right === [] || count($left) !== count($right)) {
+            throw new InvalidArgumentException('Embeddings must be non-empty and have the same dimension.');
+        }
+
+        $dotProduct = 0.0;
+        $leftMagnitude = 0.0;
+        $rightMagnitude = 0.0;
+
+        foreach ($left as $index => $leftValue) {
+            $leftFloat = (float) $leftValue;
+            $rightFloat = (float) $right[$index];
+
+            $dotProduct += $leftFloat * $rightFloat;
+            $leftMagnitude += $leftFloat ** 2;
+            $rightMagnitude += $rightFloat ** 2;
+        }
+
+        if ($leftMagnitude === 0.0 || $rightMagnitude === 0.0) {
+            return 0.0;
+        }
+
+        return $dotProduct / (sqrt($leftMagnitude) * sqrt($rightMagnitude));
     }
 }

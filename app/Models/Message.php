@@ -23,6 +23,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
     'speaker_type',
     'speaker_confidence',
     'voice_profile_id',
+    'utterance_embedding',
     'is_corrected',
     'metadata',
 ])]
@@ -72,6 +73,7 @@ class Message extends EloquentModel
             'language_id' => 'integer',
             'speaker_type' => SpeakerType::class,
             'speaker_confidence' => 'float',
+            'utterance_embedding' => 'array',
             'metadata' => 'array',
             'is_corrected' => 'boolean',
         ];

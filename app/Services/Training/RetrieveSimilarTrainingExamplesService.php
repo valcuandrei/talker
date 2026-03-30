@@ -4,8 +4,11 @@ namespace App\Services\Training;
 
 use App\Contracts\Embeddings\GeneratesEmbeddings;
 use App\Models\TrainingExample;
+use App\SpeakerType;
+use App\TrainingExampleConfirmationType;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class RetrieveSimilarTrainingExamplesService
 {
@@ -14,17 +17,38 @@ class RetrieveSimilarTrainingExamplesService
     ) {}
 
     /**
+     * @param  array<int, float>|null  $utteranceEmbedding
      * @return Collection<int, TrainingExample>
      */
-    public function search(string $queryText, ?int $limit = null, ?float $minSimilarity = null, ?int $languageId = null): Collection
-    {
+    public function search(
+        string $queryText,
+        ?int $limit = null,
+        ?float $minSimilarity = null,
+        ?int $languageId = null,
+        ?array $utteranceEmbedding = null,
+    ): Collection {
         $queryEmbedding = $this->embeddings->generate($queryText);
         $limit ??= (int) config('training.embeddings.default_limit', 5);
         $minSimilarity ??= (float) config('training.embeddings.min_similarity', 0.6);
 
-        return $this->supportsVectorSearch()
+        $textResults = $this->supportsVectorSearch()
             ? $this->searchWithPgvector($queryEmbedding, $limit, $minSimilarity, $languageId)
             : $this->searchInMemory($queryEmbedding, $limit, $minSimilarity, $languageId);
+
+        $audioResults = $this->searchWithAudioPgvector(
+            utteranceEmbedding: $utteranceEmbedding,
+            limit: min($limit, $this->audioRetrievalLimit()),
+            languageId: $languageId,
+        );
+
+        /** @var Collection<int, TrainingExample> $results */
+        $results = $textResults
+            ->concat($audioResults)
+            ->unique(fn (TrainingExample $trainingExample): int => $trainingExample->id)
+            ->take($limit)
+            ->values();
+
+        return $results;
     }
 
     private function supportsVectorSearch(): bool
@@ -36,6 +60,11 @@ class RetrieveSimilarTrainingExamplesService
         return DB::table('pg_extension')
             ->where('extname', 'vector')
             ->exists();
+    }
+
+    private function supportsAudioVectorSearch(): bool
+    {
+        return $this->supportsVectorSearch() && Schema::hasColumn('messages', 'utterance_embedding');
     }
 
     /**
@@ -82,6 +111,48 @@ class RetrieveSimilarTrainingExamplesService
             ->get();
 
         return $this->rankMatches($trainingExamples, $queryEmbedding, $limit, $minSimilarity);
+    }
+
+    /**
+     * @param  array<int, float>|null  $utteranceEmbedding
+     * @return Collection<int, TrainingExample>
+     */
+    private function searchWithAudioPgvector(?array $utteranceEmbedding, int $limit, ?int $languageId): Collection
+    {
+        if (
+            $utteranceEmbedding === null
+            || $utteranceEmbedding === []
+            || ! $this->supportsAudioVectorSearch()
+        ) {
+            return new Collection;
+        }
+
+        /** @var Collection<int, TrainingExample> $results */
+        $results = TrainingExample::query()
+            ->join('messages', 'messages.id', '=', 'training_examples.message_id')
+            ->with(['message.session'])
+            ->select('training_examples.*')
+            ->selectVectorDistance('messages.utterance_embedding', $utteranceEmbedding, as: 'audio_distance')
+            ->whereNotNull('messages.utterance_embedding')
+            ->where('messages.speaker_type', SpeakerType::User->value)
+            ->whereIn('training_examples.confirmation_type', [
+                TrainingExampleConfirmationType::Accepted->value,
+                TrainingExampleConfirmationType::Corrected->value,
+            ])
+            ->when(
+                $languageId !== null,
+                fn ($query) => $query->where('training_examples.language_id', $languageId),
+                fn ($query) => $query->whereNull('training_examples.language_id'),
+            )
+            ->whereVectorSimilarTo(
+                'messages.utterance_embedding',
+                $utteranceEmbedding,
+                (float) config('training.utterance_embeddings.min_similarity', 0.55),
+            )
+            ->limit($limit)
+            ->get();
+
+        return $results;
     }
 
     /**
@@ -137,5 +208,10 @@ class RetrieveSimilarTrainingExamplesService
         }
 
         return $dotProduct / (sqrt($leftMagnitude) * sqrt($rightMagnitude));
+    }
+
+    private function audioRetrievalLimit(): int
+    {
+        return max(1, min((int) config('training.utterance_embeddings.audio_limit', 3), 5));
     }
 }

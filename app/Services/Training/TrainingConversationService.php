@@ -19,6 +19,7 @@ class TrainingConversationService
     public function __construct(
         private readonly AudioTranscriptionService $audioTranscriptionService,
         private readonly SpeakerVerificationService $speakerVerificationService,
+        private readonly UtteranceEmbeddingService $utteranceEmbeddingService,
         private readonly TrainingInterpretationService $trainingInterpretationService,
         private readonly TrainingAssistantReplyService $trainingAssistantReplyService,
         private readonly TranscriptConfidenceEstimator $transcriptConfidenceEstimator,
@@ -69,6 +70,15 @@ class TrainingConversationService
             : $this->speakerVerificationService->typedFallback();
 
         $shouldInterpret = $speakerVerification['speaker_type'] === SpeakerType::User;
+        $utteranceEmbedding = ($audio && $shouldInterpret)
+            ? $this->utteranceEmbeddingService->embedStoredAudio($transcription['audio_path'])
+            : [
+                'embedding' => null,
+                'raw_response' => [
+                    'skipped' => true,
+                    'reason' => $audio ? 'speaker_type_'.$speakerVerification['speaker_type']->value : 'typed_fallback',
+                ],
+            ];
 
         $interpretation = $shouldInterpret
             ? $this->trainingInterpretationService->interpret(
@@ -77,6 +87,7 @@ class TrainingConversationService
                 $session->subject,
                 $this->contextHints($contextProfileId),
                 $session->language_id,
+                $utteranceEmbedding['embedding'],
             )
             : [
                 'interpreted_text' => null,
@@ -99,7 +110,7 @@ class TrainingConversationService
             'speaker_verification' => $speakerVerification['raw_response'],
         ], fn (mixed $value): bool => $value !== null);
 
-        $userMessage = $session->messages()->create([
+        $userMessageAttributes = [
             'language_id' => $session->language_id,
             'role' => MessageRole::User,
             'content' => $shouldInterpret ? $interpretation['interpreted_text'] : $transcription['text'],
@@ -111,7 +122,13 @@ class TrainingConversationService
             'voice_profile_id' => $speakerVerification['voice_profile_id'],
             'is_corrected' => false,
             'metadata' => $messageMetadata !== [] ? $messageMetadata : null,
-        ]);
+        ];
+
+        if ($this->utteranceEmbeddingService->supportsStorage()) {
+            $userMessageAttributes['utterance_embedding'] = $shouldInterpret ? $utteranceEmbedding['embedding'] : null;
+        }
+
+        $userMessage = $session->messages()->create($userMessageAttributes);
 
         $trainingExample = null;
 
@@ -162,6 +179,7 @@ class TrainingConversationService
                 'transcription' => $transcription['raw_response'],
                 'interpretation' => $interpretation['raw_response'],
                 'speaker_verification' => $speakerVerification['raw_response'],
+                'utterance_embedding' => $utteranceEmbedding['raw_response'],
                 'assistant' => $assistantReply['raw_response'] ?? [
                     'skipped' => true,
                     'reason' => 'speaker_type_'.$speakerVerification['speaker_type']->value,

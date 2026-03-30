@@ -41,6 +41,24 @@ class SpeakerVerificationClient
     }
 
     /**
+     * @return array{embedding: array<int, float>, duration_ms: int|null, raw_response: array<string, mixed>}
+     */
+    public function embedUtteranceContents(string $audioContents, string $filename): array
+    {
+        $response = $this->attachAudio(
+            $this->baseRequest(),
+            $audioContents,
+            $filename,
+        )->post('/embed-utterance', [])->throw();
+
+        return [
+            'embedding' => $this->normalizeEmbedding($response),
+            'duration_ms' => $this->normalizeNullableInteger($response->json('duration_ms')),
+            'raw_response' => $response->json(),
+        ];
+    }
+
+    /**
      * @param  array<int, float>  $referenceEmbedding
      * @return array{similarity: float|null, utterance_embedding: array<int, float>, raw_response: array<string, mixed>}
      */

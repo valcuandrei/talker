@@ -41,6 +41,12 @@ return [
         'default_limit' => (int) env('TRAINING_EMBEDDINGS_DEFAULT_LIMIT', 5),
         'min_similarity' => (float) env('TRAINING_EMBEDDINGS_MIN_SIMILARITY', 0.6),
     ],
+    'utterance_embeddings' => [
+        'dimensions' => (int) env('TRAINING_UTTERANCE_EMBEDDINGS_DIMENSIONS', 768),
+        'audio_limit' => (int) env('TRAINING_UTTERANCE_EMBEDDINGS_AUDIO_LIMIT', 3),
+        'min_similarity' => (float) env('TRAINING_UTTERANCE_EMBEDDINGS_MIN_SIMILARITY', 0.55),
+        'index_lists' => (int) env('TRAINING_UTTERANCE_EMBEDDINGS_INDEX_LISTS', 50),
+    ],
     'audio' => [
         'disk' => env('TRAINING_AUDIO_DISK', 'local'),
         'directory' => env('TRAINING_AUDIO_DIRECTORY', 'training-recordings'),

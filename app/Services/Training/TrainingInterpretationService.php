@@ -24,11 +24,13 @@ class TrainingInterpretationService
         ?string $sessionSubject = null,
         array $contextHints = [],
         ?int $languageId = null,
+        ?array $queryUtteranceEmbedding = null,
     ): array {
         $similarExamples = $this->retrieveSimilarTrainingExamplesService->search(
             $this->buildRetrievalQuery($rawTranscript, $sessionSubject, $contextHints),
             $this->retrievalLimit(),
             languageId: $languageId,
+            utteranceEmbedding: $queryUtteranceEmbedding,
         );
 
         $provider = (string) config('training.interpretation.provider');
