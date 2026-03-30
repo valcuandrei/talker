@@ -4,6 +4,7 @@ use App\Ai\Agents\TrainingAssistantReplyAgent;
 use App\MessageRole;
 use App\Models\Message;
 use App\Models\TrainingExample;
+use Laravel\Ai\Embeddings;
 
 it('creates only one curated training example per message', function () {
     $message = Message::factory()->create([
@@ -18,6 +19,10 @@ it('creates only one curated training example per message', function () {
     TrainingAssistantReplyAgent::fake([
         'Tell me more about Laracon EU.',
         'Tell me more about Laracon Europe.',
+    ]);
+    Embeddings::fake([
+        [array_fill(0, 1536, 0.11)],
+        [array_fill(0, 1536, 0.22)],
     ]);
 
     $this->postJson('/api/training/examples', [
