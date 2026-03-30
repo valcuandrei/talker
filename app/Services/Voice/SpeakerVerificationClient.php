@@ -2,11 +2,13 @@
 
 namespace App\Services\Voice;
 
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
+use Throwable;
 
 class SpeakerVerificationClient
 {
@@ -113,9 +115,9 @@ class SpeakerVerificationClient
             ->connectTimeout((int) config('speaker_verification.connect_timeout', 5))
             ->timeout((int) config('speaker_verification.timeout', 20))
             ->retry(
-                times: 2,
-                sleepMilliseconds: fn (int $attempt): int => $attempt * 200,
-                when: fn (\Exception $exception): bool => true,
+                times: max(1, (int) config('speaker_verification.retry_attempts', 2)),
+                sleepMilliseconds: fn (int $attempt): int => $attempt * (int) config('speaker_verification.retry_delay_ms', 200),
+                when: fn (Throwable $exception): bool => $exception instanceof ConnectionException || $exception instanceof RequestException,
             );
     }
 

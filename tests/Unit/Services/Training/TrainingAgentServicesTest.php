@@ -168,6 +168,29 @@ it('falls back to the raw transcript when interpretation fails', function () {
     ]);
 });
 
+it('continues interpretation without retrieval examples when retrieval fails', function () {
+    config()->set('training.interpretation.provider', 'openai');
+    config()->set('training.interpretation.model', 'gpt-4.1-mini');
+
+    TrainingInterpretationAgent::fake(['Laracon']);
+
+    $this->mock(RetrieveSimilarTrainingExamplesService::class, function (MockInterface $mock): void {
+        $mock->shouldReceive('search')
+            ->once()
+            ->andThrow(new RuntimeException('Embeddings are temporarily unavailable.'));
+    });
+
+    $result = app(TrainingInterpretationService::class)->interpret('lara con');
+
+    expect($result['interpreted_text'])->toBe('Laracon');
+    expect($result['raw_response']['retrieval_skipped'])->toBeTrue();
+    expect($result['raw_response']['retrieval_skip_reason'])->toBe('retrieval_failure');
+
+    TrainingInterpretationAgent::assertPrompted(function (AgentPrompt $prompt) {
+        return $prompt->prompt === 'lara con';
+    });
+});
+
 it('uses the corrected user meaning for a conversational reply through the laravel ai sdk', function () {
     config()->set('training.reply.provider', 'openai');
     config()->set('training.reply.model', 'gpt-4.1-mini');

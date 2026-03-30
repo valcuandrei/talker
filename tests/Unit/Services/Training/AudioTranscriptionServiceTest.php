@@ -46,6 +46,65 @@ it('transcribes audio with the laravel ai sdk and stores the normalized wav file
     });
 });
 
+it('uses an explicit transcription language when provided', function () {
+    config()->set('ai.providers.openai.key', 'test-key');
+    config()->set('training.transcription.provider', 'openai');
+    config()->set('training.transcription.model', 'gpt-4o-transcribe');
+    config()->set('training.transcription.language', 'en');
+    config()->set('training.audio.disk', 'local');
+    config()->set('training.audio.directory', 'training-recordings');
+
+    Storage::fake('local');
+    Process::fake();
+
+    Transcription::fake(['buna']);
+
+    $result = app(AudioTranscriptionService::class)->transcribe(
+        UploadedFile::fake()->create('sample.webm', 64, 'audio/webm'),
+        'ro',
+    );
+
+    expect($result['text'])->toBe('buna');
+    expect($result['raw_response']['requested_language'])->toBe('ro');
+    expect($result['raw_response']['resolved_language'])->toBe('ro');
+
+    Transcription::assertGenerated(function (TranscriptionPrompt $prompt) {
+        return $prompt->language === 'ro'
+            && $prompt->model === 'gpt-4o-transcribe';
+    });
+});
+
+it('retries transcription once before succeeding', function () {
+    config()->set('ai.providers.openai.key', 'test-key');
+    config()->set('training.transcription.provider', 'openai');
+    config()->set('training.transcription.model', 'gpt-4o-transcribe');
+    config()->set('training.pipeline.transcription_retry_attempts', 2);
+    config()->set('training.audio.disk', 'local');
+    config()->set('training.audio.directory', 'training-recordings');
+
+    Storage::fake('local');
+    Process::fake();
+
+    $attempts = 0;
+
+    Transcription::fake(function () use (&$attempts) {
+        $attempts++;
+
+        if ($attempts === 1) {
+            throw new RuntimeException('Temporary upstream issue.');
+        }
+
+        return 'laravel';
+    });
+
+    $result = app(AudioTranscriptionService::class)->transcribe(
+        UploadedFile::fake()->create('sample.webm', 64, 'audio/webm'),
+    );
+
+    expect($result['text'])->toBe('laravel');
+    expect($attempts)->toBe(2);
+});
+
 it('returns a clean error when sdk transcription fails', function () {
     config()->set('ai.providers.openai.key', 'test-key');
     config()->set('training.transcription.provider', 'openai');

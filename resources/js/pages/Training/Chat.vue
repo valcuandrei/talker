@@ -14,9 +14,11 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Spinner } from '@/components/ui/spinner';
+import UserSpeechTurnCard from '@/components/conversation/UserSpeechTurnCard.vue';
 import AppLayout from '@/layouts/AppLayout.vue';
 import { dashboard, training } from '@/routes';
 import type { BreadcrumbItem } from '@/types';
@@ -44,6 +46,7 @@ type ChatSuccess = {
     speaker_confidence: number | null;
     user_message: {
         id: number;
+        created_at: string | null;
         content: string;
         language_id: number | null;
         is_corrected: boolean;
@@ -51,6 +54,11 @@ type ChatSuccess = {
         transcript_confidence: number | null;
         speaker_type: SpeakerType | null;
         speaker_confidence: number | null;
+        speaker_decision_score: number | null;
+        speaker_user_threshold: number | null;
+        speaker_unknown_threshold: number | null;
+        retrieval_examples_used: number;
+        retrieval_source: 'text' | 'audio' | 'both' | null;
     };
     assistant_message: {
         id: number;
@@ -104,6 +112,7 @@ type SessionDetail = {
         assistant_message_id: number | null;
         language_id: number | null;
         language: LanguageOption | null;
+        created_at: string | null;
         raw_transcript: string | null;
         interpreted_text: string | null;
         correction: string;
@@ -115,6 +124,11 @@ type SessionDetail = {
         is_saved: boolean;
         confirmation_type: ConfirmationType | null;
         transcript_confidence: number | null;
+        speaker_decision_score: number | null;
+        speaker_user_threshold: number | null;
+        speaker_unknown_threshold: number | null;
+        retrieval_examples_used: number;
+        retrieval_source: 'text' | 'audio' | 'both' | null;
         debug: Record<string, unknown> | null;
         is_trainable: boolean;
     }[];
@@ -136,12 +150,13 @@ type DeleteTurnSuccess = {
     };
 };
 
-type UserBubbleTab = 'raw' | 'understood' | 'overwrite';
+type UserBubbleTab = 'raw' | 'understood' | 'meant';
 
 type TrainingTurn = {
     id: number;
     userMessageId: number;
     assistantMessageId: number | null;
+    createdAt: string | null;
     rawTranscript: string;
     interpretedText: string;
     assistantReply: string;
@@ -153,9 +168,15 @@ type TrainingTurn = {
     language: LanguageOption | null;
     speakerType: SpeakerType;
     speakerConfidence: number | null;
+    speakerDecisionScore: number | null;
+    speakerUserThreshold: number | null;
+    speakerUnknownThreshold: number | null;
     voiceProfileId: number | null;
+    retrievalExamplesUsed: number;
+    retrievalSource: 'text' | 'audio' | 'both' | null;
     debug: Record<string, unknown> | null;
     activeTab: UserBubbleTab;
+    isEditing: boolean;
     isSaving: boolean;
     isAccepting: boolean;
     isSaved: boolean;
@@ -191,6 +212,8 @@ const isPreparingRecording = ref(false);
 const isSending = ref(false);
 const isUpdatingSession = ref(false);
 const isDeletingSession = ref(false);
+const turnPendingDeletion = ref<TrainingTurn | null>(null);
+const isSessionDeleteDialogOpen = ref(false);
 const mediaRecorder = ref<MediaRecorder | null>(null);
 const mediaStream = ref<MediaStream | null>(null);
 const savedExamplesCount = ref(props.session.saved_examples_count);
@@ -198,9 +221,6 @@ const audioFileInput = ref<HTMLInputElement | null>(null);
 const isSpacebarHeld = ref(false);
 const stopRecordingWhenReady = ref(false);
 const conversationViewport = ref<HTMLElement | null>(null);
-
-const textareaClass =
-    'min-h-28 w-full rounded-xl border border-input bg-background/80 px-4 py-3 text-sm leading-6 shadow-xs outline-none transition focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60';
 
 const supportsRecording = computed(
     () =>
@@ -275,42 +295,6 @@ function replaceTurns(nextTurns: TrainingTurn[]): void {
     turns.splice(0, turns.length, ...nextTurns);
 }
 
-function confirmationLabel(confirmationType: ConfirmationType | null): string | null {
-    if (confirmationType === null) {
-        return null;
-    }
-
-    return {
-        pending: 'Pending',
-        accepted: 'Accepted',
-        corrected: 'Corrected',
-    }[confirmationType];
-}
-
-function confirmationDetail(confirmationType: ConfirmationType | null): string | null {
-    if (confirmationType === null) {
-        return null;
-    }
-
-    return {
-        pending: 'Stored for review. This turn is excluded from retrieval memory until you confirm or correct it.',
-        accepted: 'Auto-accepted as trusted memory from a high-confidence transcript.',
-        corrected: 'User-corrected ground truth. This turn is trusted memory.',
-    }[confirmationType];
-}
-
-function confirmationBadgeClass(confirmationType: ConfirmationType | null): string {
-    if (confirmationType === 'corrected') {
-        return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200';
-    }
-
-    if (confirmationType === 'accepted') {
-        return 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-200';
-    }
-
-    return 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200';
-}
-
 function speakerLabel(speakerType: SpeakerType | null): string {
     if (speakerType === 'other') {
         return 'Other';
@@ -343,6 +327,17 @@ function transcriptConfidenceLabel(transcriptConfidence: number | null): string 
     return `${Math.round(transcriptConfidence * 100)}% confidence`;
 }
 
+function turnTimestampLabel(createdAt: string | null): string | null {
+    if (!createdAt) {
+        return null;
+    }
+
+    return new Intl.DateTimeFormat(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+    }).format(new Date(createdAt));
+}
+
 function languageLabel(language: LanguageOption | null | undefined): string {
     if (!language) {
         return 'Unspecified';
@@ -356,6 +351,7 @@ function buildTrainingTurns(session: SessionDetail): TrainingTurn[] {
         id: turn.id,
         userMessageId: turn.user_message_id,
         assistantMessageId: turn.assistant_message_id,
+        createdAt: turn.created_at,
         rawTranscript: turn.raw_transcript ?? '',
         interpretedText: turn.interpreted_text ?? '',
         assistantReply: turn.assistant_reply,
@@ -367,9 +363,15 @@ function buildTrainingTurns(session: SessionDetail): TrainingTurn[] {
         language: turn.language,
         speakerType: turn.speaker_type ?? 'unknown',
         speakerConfidence: turn.speaker_confidence,
+        speakerDecisionScore: turn.speaker_decision_score,
+        speakerUserThreshold: turn.speaker_user_threshold,
+        speakerUnknownThreshold: turn.speaker_unknown_threshold,
         voiceProfileId: turn.voice_profile_id,
+        retrievalExamplesUsed: turn.retrieval_examples_used,
+        retrievalSource: turn.retrieval_source,
         debug: turn.debug,
-        activeTab: turn.is_trainable ? (turn.confirmation_type === 'corrected' ? 'overwrite' : 'understood') : 'raw',
+        activeTab: turn.is_trainable ? (turn.confirmation_type === 'corrected' ? 'meant' : 'understood') : 'raw',
+        isEditing: false,
         isSaving: false,
         isAccepting: false,
         isSaved: turn.is_saved,
@@ -652,6 +654,7 @@ function pushTurn(turn: ChatSuccess, audioUrl: string | null): void {
         id: turn.user_message.id,
         userMessageId: turn.user_message.id,
         assistantMessageId: turn.assistant_message?.id ?? null,
+        createdAt: turn.user_message.created_at,
         rawTranscript: turn.raw_transcript,
         interpretedText: turn.interpreted_text ?? '',
         assistantReply: turn.assistant_reply,
@@ -663,9 +666,15 @@ function pushTurn(turn: ChatSuccess, audioUrl: string | null): void {
         language: availableLanguages.value.find((language) => language.id === turn.user_message.language_id) ?? null,
         speakerType: turn.user_message.speaker_type ?? turn.speaker_type,
         speakerConfidence: turn.user_message.speaker_confidence ?? turn.speaker_confidence,
+        speakerDecisionScore: turn.user_message.speaker_decision_score,
+        speakerUserThreshold: turn.user_message.speaker_user_threshold,
+        speakerUnknownThreshold: turn.user_message.speaker_unknown_threshold,
         voiceProfileId: null,
+        retrievalExamplesUsed: turn.user_message.retrieval_examples_used,
+        retrievalSource: turn.user_message.retrieval_source,
         debug: turn.debug ?? null,
         activeTab: (turn.user_message.speaker_type ?? turn.speaker_type) === 'user' ? 'understood' : 'raw',
+        isEditing: false,
         isSaving: false,
         isAccepting: false,
         isSaved: turn.user_message.confirmation_type !== null,
@@ -767,7 +776,8 @@ async function saveCorrection(turn: TrainingTurn): Promise<void> {
         turn.assistantMessageId = assistantMessage?.id ?? turn.assistantMessageId;
         turn.confirmationType = (payload as SaveCorrectionSuccess).data.training_example.confirmation_type;
         turn.isSaved = true;
-        turn.activeTab = 'overwrite';
+        turn.activeTab = 'meant';
+        turn.isEditing = false;
 
         if (!wasSaved) {
             savedExamplesCount.value += 1;
@@ -783,7 +793,26 @@ async function saveCorrection(turn: TrainingTurn): Promise<void> {
     }
 }
 
-async function deleteTurn(turn: TrainingTurn): Promise<void> {
+function requestDeleteTurn(turn: TrainingTurn): void {
+    if (turn.isDeleting) {
+        return;
+    }
+
+    turn.deleteError = null;
+    turnPendingDeletion.value = turn;
+}
+
+function cancelDeleteTurn(): void {
+    turnPendingDeletion.value = null;
+}
+
+async function confirmDeleteTurn(): Promise<void> {
+    const turn = turnPendingDeletion.value;
+
+    if (!turn || turn.isDeleting) {
+        return;
+    }
+
     if (turn.isDeleting) {
         return;
     }
@@ -819,6 +848,8 @@ async function deleteTurn(turn: TrainingTurn): Promise<void> {
         if (turn.isSaved && savedExamplesCount.value > 0) {
             savedExamplesCount.value -= 1;
         }
+
+        turnPendingDeletion.value = null;
     } catch (error) {
         turn.deleteError = error instanceof Error ? error.message : 'The turn could not be deleted.';
     } finally {
@@ -862,7 +893,19 @@ async function updateSession(): Promise<void> {
     }
 }
 
-async function deleteSession(): Promise<void> {
+function requestDeleteSession(): void {
+    if (isDeletingSession.value) {
+        return;
+    }
+
+    isSessionDeleteDialogOpen.value = true;
+}
+
+function cancelDeleteSession(): void {
+    isSessionDeleteDialogOpen.value = false;
+}
+
+async function confirmDeleteSession(): Promise<void> {
     if (isDeletingSession.value) {
         return;
     }
@@ -885,6 +928,7 @@ async function deleteSession(): Promise<void> {
             throw new Error(parseApiError(payload as ApiErrorPayload, 'The session could not be deleted.'));
         }
 
+        isSessionDeleteDialogOpen.value = false;
         router.visit(training());
     } catch (error) {
         sessionError.value = error instanceof Error ? error.message : 'The session could not be deleted.';
@@ -975,7 +1019,7 @@ onBeforeUnmount(() => {
                                     <Button type="button" variant="secondary" class="bg-white/12 text-white hover:bg-white/18" @click="loadSession">
                                         Refresh turns
                                     </Button>
-                                    <Button type="button" variant="destructive" :disabled="isDeletingSession" @click="deleteSession">
+                                    <Button type="button" variant="destructive" :disabled="isDeletingSession" @click="requestDeleteSession">
                                         <Spinner v-if="isDeletingSession" />
                                         <span v-else>Delete session</span>
                                     </Button>
@@ -1006,116 +1050,97 @@ onBeforeUnmount(() => {
                     <div v-else ref="conversationViewport" class="space-y-6 rounded-[2rem] border border-border/70 bg-muted/15 p-4 sm:p-6">
                         <div v-for="turn in turns" :key="turn.id" class="space-y-3">
                             <div class="flex justify-end">
-                                <article class="w-full max-w-3xl rounded-[2rem] border border-cyan-200/80 bg-cyan-50/90 p-4 text-slate-950 shadow-sm dark:border-cyan-950/80 dark:bg-cyan-950/35 dark:text-white">
+                                <UserSpeechTurnCard
+                                    v-if="turn.speakerType === 'user'"
+                                    class="max-w-3xl border-cyan-200/80 bg-cyan-50/90 text-slate-950 dark:border-cyan-950/80 dark:bg-cyan-950/35 dark:text-white"
+                                    :active-tab="turn.activeTab"
+                                    :raw-transcript="turn.rawTranscript"
+                                    :interpreted-text="turn.interpretedText"
+                                    :canonical-text="turn.correction"
+                                    :transcript-confidence="turn.transcriptConfidence"
+                                    :speaker-confidence="turn.speakerConfidence"
+                                    :speaker-decision-score="turn.speakerDecisionScore"
+                                    :speaker-user-threshold="turn.speakerUserThreshold"
+                                    :speaker-unknown-threshold="turn.speakerUnknownThreshold"
+                                    :confirmation-type="turn.confirmationType"
+                                    :is-corrected="turn.confirmationType === 'corrected'"
+                                    :draft-correction="turn.correction"
+                                    :is-editing="turn.isEditing"
+                                    :is-saving="turn.isSaving"
+                                    :is-accepting="turn.isAccepting"
+                                    :save-error="turn.saveError"
+                                    :show-accept-action="turn.confirmationType === 'pending'"
+                                    :retrieval-examples-used="turn.retrievalExamplesUsed"
+                                    :retrieval-source="turn.retrievalSource"
+                                    :timestamp-label="turnTimestampLabel(turn.createdAt)"
+                                    :audio-url="turn.audioUrl"
+                                    @update:active-tab="turn.activeTab = $event"
+                                    @update:draft-correction="turn.correction = $event"
+                                    @start-edit="() => { turn.activeTab = 'meant'; turn.isEditing = true; }"
+                                    @cancel-edit="() => { turn.isEditing = false; turn.activeTab = turn.confirmationType === 'corrected' ? 'meant' : 'understood'; }"
+                                    @save="saveCorrection(turn)"
+                                    @accept="acceptTurn(turn)"
+                                >
+                                    <template #header-actions>
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="sm"
+                                            class="h-8 px-2 text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
+                                            :disabled="turn.isDeleting"
+                                            aria-label="Delete turn"
+                                            title="Delete turn"
+                                            @click="requestDeleteTurn(turn)"
+                                        >
+                                            <Spinner v-if="turn.isDeleting" />
+                                            <Trash2 v-else class="size-4" />
+                                        </Button>
+                                    </template>
+                                </UserSpeechTurnCard>
+
+                                <article v-else class="w-full max-w-3xl rounded-[2rem] border border-cyan-200/80 bg-cyan-50/90 p-4 text-slate-950 shadow-sm dark:border-cyan-950/80 dark:bg-cyan-950/35 dark:text-white">
                                     <div class="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-300/70 pb-3 dark:border-cyan-900/80">
                                         <div class="flex flex-wrap items-center gap-2">
                                             <Badge :class="speakerBadgeClass(turn.speakerType)">
                                                 {{ speakerLabel(turn.speakerType) }}
                                             </Badge>
-                                            <button
-                                                type="button"
-                                                class="rounded-full px-3 py-1.5 text-xs font-medium transition"
-                                                :class="turn.activeTab === 'raw' ? 'bg-slate-950 text-white dark:bg-white dark:text-slate-950' : 'bg-white/80 text-slate-700 hover:bg-white dark:bg-slate-900/70 dark:text-slate-300 dark:hover:bg-slate-900'"
-                                                @click="turn.activeTab = 'raw'"
-                                            >
-                                                Raw transcript
-                                            </button>
-                                            <button
-                                                v-if="turn.speakerType === 'user'"
-                                                type="button"
-                                                class="rounded-full px-3 py-1.5 text-xs font-medium transition"
-                                                :class="turn.activeTab === 'understood' ? 'bg-slate-950 text-white dark:bg-white dark:text-slate-950' : 'bg-white/80 text-slate-700 hover:bg-white dark:bg-slate-900/70 dark:text-slate-300 dark:hover:bg-slate-900'"
-                                                @click="turn.activeTab = 'understood'"
-                                            >
-                                                What I understood
-                                            </button>
-                                            <button
-                                                v-if="turn.speakerType === 'user'"
-                                                type="button"
-                                                class="rounded-full px-3 py-1.5 text-xs font-medium transition"
-                                                :class="turn.activeTab === 'overwrite' ? 'bg-slate-950 text-white dark:bg-white dark:text-slate-950' : 'bg-white/80 text-slate-700 hover:bg-white dark:bg-slate-900/70 dark:text-slate-300 dark:hover:bg-slate-900'"
-                                                @click="turn.activeTab = 'overwrite'"
-                                            >
-                                                Overwrite
-                                            </button>
+                                            <span v-if="turn.createdAt" class="text-xs text-slate-600 dark:text-slate-300">
+                                                {{ turnTimestampLabel(turn.createdAt) }}
+                                            </span>
                                         </div>
 
-                                        <div class="flex items-center gap-2">
-                                            <Badge
-                                                v-if="turn.confirmationType && turn.speakerType === 'user'"
-                                                :class="confirmationBadgeClass(turn.confirmationType)"
-                                            >
-                                                {{ confirmationLabel(turn.confirmationType) }}
-                                            </Badge>
-                                            <Button
-                                                v-if="turn.confirmationType === 'pending' && turn.speakerType === 'user'"
-                                                type="button"
-                                                variant="secondary"
-                                                size="sm"
-                                                class="h-8"
-                                                :disabled="turn.isAccepting"
-                                                @click="acceptTurn(turn)"
-                                            >
-                                                <Spinner v-if="turn.isAccepting" />
-                                                <span v-else>Accept</span>
-                                            </Button>
-                                            <Button
-                                                type="button"
-                                                variant="ghost"
-                                                size="sm"
-                                                class="h-8 px-2 text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
-                                                :disabled="turn.isDeleting"
-                                                aria-label="Delete turn"
-                                                title="Delete turn"
-                                                @click="deleteTurn(turn)"
-                                            >
-                                                <Spinner v-if="turn.isDeleting" />
-                                                <Trash2 v-else class="size-4" />
-                                            </Button>
-                                        </div>
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="sm"
+                                            class="h-8 px-2 text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
+                                            :disabled="turn.isDeleting"
+                                            aria-label="Delete turn"
+                                            title="Delete turn"
+                                            @click="requestDeleteTurn(turn)"
+                                        >
+                                            <Spinner v-if="turn.isDeleting" />
+                                            <Trash2 v-else class="size-4" />
+                                        </Button>
                                     </div>
 
                                     <div class="mt-4 space-y-4">
-                                        <div v-if="turn.activeTab === 'raw'" class="space-y-4">
-                                            <p class="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-600 dark:text-slate-300">
-                                                Transcript confidence: {{ transcriptConfidenceLabel(turn.transcriptConfidence) }}
-                                            </p>
-                                            <p class="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-600 dark:text-slate-300">
-                                                Speaker: {{ speakerLabel(turn.speakerType) }}<span v-if="turn.speakerConfidence !== null"> · {{ Math.round(turn.speakerConfidence * 100) }}% match</span>
-                                            </p>
-                                            <p class="text-sm leading-7">{{ turn.rawTranscript }}</p>
-                                            <p v-if="turn.speakerType !== 'user'" class="text-xs leading-6 text-slate-600 dark:text-slate-300">
-                                                This turn was stored as conversation context only. Interpretation, correction, and training memory were skipped because the speaker was classified as {{ speakerLabel(turn.speakerType).toLowerCase() }}.
-                                            </p>
+                                        <p class="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-600 dark:text-slate-300">
+                                            Transcript confidence: {{ transcriptConfidenceLabel(turn.transcriptConfidence) }}
+                                        </p>
+                                        <p class="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-600 dark:text-slate-300">
+                                            Speaker: {{ speakerLabel(turn.speakerType) }}<span v-if="turn.speakerConfidence !== null"> · {{ Math.round(turn.speakerConfidence * 100) }}% match</span>
+                                        </p>
+                                        <p class="text-sm leading-7">{{ turn.rawTranscript }}</p>
+                                        <p class="text-xs leading-6 text-slate-600 dark:text-slate-300">
+                                            This turn was stored as conversation context only. Interpretation, correction, and training memory were skipped because the speaker was classified as {{ speakerLabel(turn.speakerType).toLowerCase() }}.
+                                        </p>
 
-                                            <div v-if="turn.audioUrl" class="rounded-2xl border border-cyan-200/80 bg-white/80 p-3 dark:border-cyan-900/80 dark:bg-slate-950/40">
-                                                <div class="mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-[0.18em] text-muted-foreground">
-                                                    <Volume2 class="size-4" /> Playback
-                                                </div>
-                                                <audio controls :src="turn.audioUrl" class="w-full" />
+                                        <div v-if="turn.audioUrl" class="rounded-2xl border border-cyan-200/80 bg-white/80 p-3 dark:border-cyan-900/80 dark:bg-slate-950/40">
+                                            <div class="mb-2 flex items-center gap-2 text-xs font-medium uppercase tracking-[0.18em] text-muted-foreground">
+                                                <Volume2 class="size-4" /> Playback
                                             </div>
-                                        </div>
-
-                                        <div v-else-if="turn.activeTab === 'understood' && turn.speakerType === 'user'" class="space-y-3">
-                                            <p class="text-sm leading-7">{{ turn.interpretedText }}</p>
-                                            <p class="text-xs uppercase tracking-[0.18em] text-slate-600 dark:text-slate-300">
-                                                Canonical message: {{ turn.correction }}
-                                            </p>
-                                            <p v-if="turn.confirmationType" class="text-xs leading-6 text-slate-600 dark:text-slate-300">
-                                                {{ confirmationDetail(turn.confirmationType) }}
-                                            </p>
-                                        </div>
-
-                                        <div v-else-if="turn.speakerType === 'user'" class="space-y-3">
-                                            <Label :for="`correction-${turn.id}`" class="text-slate-700 dark:text-slate-200">Overwrite the intended meaning</Label>
-                                            <textarea :id="`correction-${turn.id}`" v-model="turn.correction" :class="textareaClass" />
-                                            <div class="flex flex-wrap items-center gap-3">
-                                                <Button :disabled="turn.isSaving || !turn.correction.trim()" @click="saveCorrection(turn)">
-                                                    <Spinner v-if="turn.isSaving" />
-                                                    {{ turn.confirmationType === 'corrected' ? 'Update correction' : 'Save correction' }}
-                                                </Button>
-                                                <InputError :message="turn.saveError ?? undefined" />
-                                            </div>
+                                            <audio controls :src="turn.audioUrl" class="w-full" />
                                         </div>
 
                                         <InputError :message="turn.deleteError ?? undefined" />
@@ -1195,6 +1220,60 @@ onBeforeUnmount(() => {
                     </div>
                 </CardContent>
             </Card>
+
+            <Dialog :open="turnPendingDeletion !== null" @update:open="(open) => !open && cancelDeleteTurn()">
+                <DialogContent class="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle>Delete turn</DialogTitle>
+                        <DialogDescription>
+                            This removes the selected user turn and any paired assistant reply from the training session.
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    <div class="space-y-3">
+                        <div class="rounded-xl border border-border/70 bg-muted/20 px-3 py-3 text-sm text-muted-foreground">
+                            {{ turnPendingDeletion?.rawTranscript || turnPendingDeletion?.correction || 'Selected training turn' }}
+                        </div>
+
+                        <div class="flex justify-end gap-2">
+                            <Button type="button" variant="outline" :disabled="turnPendingDeletion?.isDeleting" @click="cancelDeleteTurn">
+                                Cancel
+                            </Button>
+                            <Button type="button" variant="destructive" :disabled="turnPendingDeletion?.isDeleting" @click="confirmDeleteTurn">
+                                <Spinner v-if="turnPendingDeletion?.isDeleting" class="size-4" />
+                                <span v-else>Delete turn</span>
+                            </Button>
+                        </div>
+                    </div>
+                </DialogContent>
+            </Dialog>
+
+            <Dialog :open="isSessionDeleteDialogOpen" @update:open="(open) => !open && cancelDeleteSession()">
+                <DialogContent class="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle>Delete training session</DialogTitle>
+                        <DialogDescription>
+                            This removes the session and all of its recorded turns. The action cannot be undone.
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    <div class="space-y-3">
+                        <div class="rounded-xl border border-border/70 bg-muted/20 px-3 py-3 text-sm text-muted-foreground">
+                            {{ sessionSubject || `Training Session #${sessionId}` }}
+                        </div>
+
+                        <div class="flex justify-end gap-2">
+                            <Button type="button" variant="outline" :disabled="isDeletingSession" @click="cancelDeleteSession">
+                                Cancel
+                            </Button>
+                            <Button type="button" variant="destructive" :disabled="isDeletingSession" @click="confirmDeleteSession">
+                                <Spinner v-if="isDeletingSession" class="size-4" />
+                                <span v-else>Delete session</span>
+                            </Button>
+                        </div>
+                    </div>
+                </DialogContent>
+            </Dialog>
         </div>
     </AppLayout>
 </template>

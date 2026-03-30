@@ -10,6 +10,7 @@ use App\TrainingExampleConfirmationType;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Throwable;
 
 class RetrieveSimilarTrainingExamplesService
 {
@@ -28,19 +29,35 @@ class RetrieveSimilarTrainingExamplesService
         ?int $languageId = null,
         ?array $utteranceEmbedding = null,
     ): Collection {
-        $queryEmbedding = $this->embeddings->generate($queryText);
-        $limit ??= (int) config('training.embeddings.default_limit', 5);
+        $startedAt = microtime(true);
+        $normalizedQueryText = trim($queryText);
+        $limit = max(1, min($limit ?? (int) config('training.embeddings.default_limit', 5), 5));
         $minSimilarity ??= (float) config('training.embeddings.min_similarity', 0.6);
+        $textResults = new Collection;
+        $textSkipReason = null;
+        $audioSkipReason = $this->audioRetrievalSkipReason($utteranceEmbedding);
 
-        $textResults = $this->supportsVectorSearch()
-            ? $this->searchWithPgvector($queryEmbedding, $limit, $minSimilarity, $languageId)
-            : $this->searchInMemory($queryEmbedding, $limit, $minSimilarity, $languageId);
+        if ($this->shouldSkipTextRetrieval($normalizedQueryText)) {
+            $textSkipReason = 'query_too_short';
+        } else {
+            try {
+                $queryEmbedding = $this->embeddings->generate($normalizedQueryText);
+                $textResults = $this->supportsVectorSearch()
+                    ? $this->searchWithPgvector($queryEmbedding, $limit, $minSimilarity, $languageId)
+                    : $this->searchInMemory($queryEmbedding, $limit, $minSimilarity, $languageId);
+            } catch (Throwable $exception) {
+                report($exception);
+                $textSkipReason = 'embedding_generation_failed';
+            }
+        }
 
-        $audioResults = $this->searchWithAudioPgvector(
-            utteranceEmbedding: $utteranceEmbedding,
-            limit: min($limit, $this->audioRetrievalLimit()),
-            languageId: $languageId,
-        );
+        $audioResults = $audioSkipReason === null
+            ? $this->searchWithAudioPgvector(
+                utteranceEmbedding: $utteranceEmbedding,
+                limit: min($limit, $this->audioRetrievalLimit()),
+                languageId: $languageId,
+            )
+            : new Collection;
 
         /** @var Collection<int, TrainingExample> $results */
         $results = $this->mergeResults($textResults, $audioResults, $limit);
@@ -50,6 +67,10 @@ class RetrieveSimilarTrainingExamplesService
             'text_matches' => $textResults->count(),
             'audio_matches' => $audioResults->count(),
             'final_results' => $results->count(),
+            'text_skip_reason' => $textSkipReason,
+            'audio_skip_reason' => $audioSkipReason,
+            'retrieval_used' => $results->isNotEmpty(),
+            'duration_ms' => $this->elapsedMilliseconds($startedAt),
             'selected_examples' => $results
                 ->map(fn (TrainingExample $trainingExample): array => [
                     'id' => $trainingExample->id,
@@ -77,6 +98,37 @@ class RetrieveSimilarTrainingExamplesService
     private function supportsAudioVectorSearch(): bool
     {
         return $this->supportsVectorSearch() && Schema::hasColumn('messages', 'utterance_embedding');
+    }
+
+    private function shouldSkipTextRetrieval(string $queryText): bool
+    {
+        if ($queryText === '') {
+            return true;
+        }
+
+        if (mb_strlen($queryText) >= (int) config('training.embeddings.min_query_characters', 6)) {
+            return false;
+        }
+
+        preg_match_all("/[\pL\pN']+/u", $queryText, $matches);
+
+        return count($matches[0] ?? []) < 2;
+    }
+
+    /**
+     * @param  array<int, float>|null  $utteranceEmbedding
+     */
+    private function audioRetrievalSkipReason(?array $utteranceEmbedding): ?string
+    {
+        if ($utteranceEmbedding === null || $utteranceEmbedding === []) {
+            return 'missing_utterance_embedding';
+        }
+
+        if (! $this->supportsAudioVectorSearch()) {
+            return 'pgvector_unavailable';
+        }
+
+        return null;
     }
 
     /**
@@ -288,5 +340,10 @@ class RetrieveSimilarTrainingExamplesService
                 ->values()
                 ->all(),
         );
+    }
+
+    private function elapsedMilliseconds(float $startedAt): int
+    {
+        return (int) round((microtime(true) - $startedAt) * 1000);
     }
 }

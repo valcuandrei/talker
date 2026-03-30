@@ -27,6 +27,7 @@ class SpeakerVerificationService
      */
     public function classifyStoredAudio(string $audioPath, ?int $userId = null): array
     {
+        $startedAt = microtime(true);
         $voiceProfile = $this->activeProfile($userId);
 
         if (! $voiceProfile || ! is_array($voiceProfile->embedding) || $voiceProfile->embedding === []) {
@@ -37,6 +38,8 @@ class SpeakerVerificationService
                 'unknown_threshold' => (float) config('speaker_verification.unknown_threshold', 0.58),
                 'reason' => 'no_active_profile',
                 'sample_count' => 0,
+                'duration_ms' => $this->elapsedMilliseconds($startedAt),
+                'fallback' => true,
             ]);
 
             return [
@@ -68,6 +71,8 @@ class SpeakerVerificationService
                 'reason' => 'service_failure',
                 'error' => trim((string) $exception->getMessage()),
                 'sample_count' => $voiceProfile->voiceSamples->count(),
+                'duration_ms' => $this->elapsedMilliseconds($startedAt),
+                'fallback' => true,
             ]);
 
             return [
@@ -98,6 +103,8 @@ class SpeakerVerificationService
             'sample_count' => $voiceProfile->voiceSamples->count(),
             'user_threshold' => (float) config('speaker_verification.user_threshold', 0.78),
             'unknown_threshold' => (float) config('speaker_verification.unknown_threshold', 0.58),
+            'duration_ms' => $this->elapsedMilliseconds($startedAt),
+            'fallback' => false,
         ]);
 
         return [
@@ -258,5 +265,10 @@ class SpeakerVerificationService
         }
 
         return $dotProduct / (sqrt($leftMagnitude) * sqrt($rightMagnitude));
+    }
+
+    private function elapsedMilliseconds(float $startedAt): int
+    {
+        return (int) round((microtime(true) - $startedAt) * 1000);
     }
 }

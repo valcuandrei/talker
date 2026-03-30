@@ -19,6 +19,10 @@ return [
     ],
     'acceptance' => [
         'auto_accept_threshold' => (float) env('TRAINING_AUTO_ACCEPT_THRESHOLD', 0.85),
+        'auto_accept_speaker_threshold' => (float) env(
+            'TRAINING_AUTO_ACCEPT_SPEAKER_THRESHOLD',
+            ((float) env('SPEAKER_VERIFICATION_USER_THRESHOLD', 0.70)) + 0.05,
+        ),
         'confidence_estimator' => [
             'empty_score' => (float) env('TRAINING_CONFIDENCE_EMPTY_SCORE', 0.05),
             'base_score' => (float) env('TRAINING_CONFIDENCE_BASE_SCORE', 0.78),
@@ -35,6 +39,14 @@ return [
             'punctuation_bonus' => (float) env('TRAINING_CONFIDENCE_PUNCTUATION_BONUS', 0.03),
         ],
     ],
+    'pipeline' => [
+        'retry_delay_ms' => (int) env('TRAINING_PIPELINE_RETRY_DELAY_MS', 200),
+        'transcription_retry_attempts' => (int) env('TRAINING_TRANSCRIPTION_RETRY_ATTEMPTS', 2),
+        'interpretation_retry_attempts' => (int) env('TRAINING_INTERPRETATION_RETRY_ATTEMPTS', 2),
+        'embedding_retry_attempts' => (int) env('TRAINING_EMBEDDINGS_RETRY_ATTEMPTS', 2),
+        'min_confidence_for_interpretation' => (float) env('TRAINING_MIN_CONFIDENCE_FOR_INTERPRETATION', 0.45),
+        'min_characters_for_interpretation' => (int) env('TRAINING_MIN_CHARACTERS_FOR_INTERPRETATION', 5),
+    ],
     'embeddings' => [
         'provider' => env('TRAINING_EMBEDDINGS_PROVIDER', env('AI_DEFAULT_FOR_EMBEDDINGS', env('AI_DEFAULT_PROVIDER', 'openai'))),
         'model' => env('TRAINING_EMBEDDINGS_MODEL'),
@@ -43,6 +55,7 @@ return [
         'cache' => filter_var(env('TRAINING_EMBEDDINGS_CACHE', true), FILTER_VALIDATE_BOOL),
         'default_limit' => (int) env('TRAINING_EMBEDDINGS_DEFAULT_LIMIT', 5),
         'min_similarity' => (float) env('TRAINING_EMBEDDINGS_MIN_SIMILARITY', 0.6),
+        'min_query_characters' => (int) env('TRAINING_EMBEDDINGS_MIN_QUERY_CHARACTERS', 6),
     ],
     'utterance_embeddings' => [
         'dimensions' => (int) env('TRAINING_UTTERANCE_EMBEDDINGS_DIMENSIONS', 768),

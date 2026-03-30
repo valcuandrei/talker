@@ -9,7 +9,9 @@ use App\Models\Session;
 use App\Models\TrainingExample;
 use App\Models\VoiceProfile;
 use App\Services\Training\AudioTranscriptionService;
+use App\Services\Voice\SpeakerVerificationService;
 use App\SessionMode;
+use App\SpeakerType;
 use App\TrainingExampleConfirmationType;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
@@ -63,7 +65,10 @@ it('handles a successful voice training request', function () {
     ]);
 
     Transcription::fake(['lara con']);
-    Embeddings::fake([[[0.11, 0.22, 0.33]]]);
+    Embeddings::fake([
+        [array_fill(0, 1536, 0.11)],
+        [array_fill(0, 1536, 0.22)],
+    ]);
     TrainingInterpretationAgent::fake(['Laracon']);
     TrainingAssistantReplyAgent::fake(['That sounds great. Are you talking about the Laravel conference?']);
 
@@ -86,9 +91,15 @@ it('handles a successful voice training request', function () {
         ->assertJsonPath('speaker_type', 'user')
         ->assertJsonPath('user_message.language_id', $language->id)
         ->assertJsonPath('user_message.role', 'user')
+        ->assertJsonPath('user_message.created_at', fn (mixed $value): bool => is_string($value) && $value !== '')
         ->assertJsonPath('user_message.speaker_type', 'user')
         ->assertJsonPath('assistant_message.role', 'assistant')
         ->assertJsonPath('assistant_message.reply_to_message_id', $response->json('user_message.id'))
+        ->assertJsonPath('user_message.speaker_decision_score', 0.91)
+        ->assertJsonPath('user_message.speaker_user_threshold', (float) config('speaker_verification.user_threshold'))
+        ->assertJsonPath('user_message.speaker_unknown_threshold', (float) config('speaker_verification.unknown_threshold'))
+        ->assertJsonPath('user_message.retrieval_examples_used', 0)
+        ->assertJsonPath('user_message.retrieval_source', null)
         ->assertJsonPath('debug.transcription.text', 'lara con')
         ->assertJsonPath('debug.transcription.model', 'gpt-4o-transcribe')
         ->assertJsonPath('debug.speaker_verification.speaker_type', 'user')
@@ -148,7 +159,10 @@ it('accepts typed fallback training requests without audio', function () {
     config()->set('training.reply.provider', 'openai');
     config()->set('training.reply.model', 'gpt-4.1-mini');
 
-    Embeddings::fake([[[0.11, 0.22, 0.33]]]);
+    Embeddings::fake([
+        [array_fill(0, 1536, 0.11)],
+        [array_fill(0, 1536, 0.22)],
+    ]);
     TrainingInterpretationAgent::fake(['pest-e2e']);
     TrainingAssistantReplyAgent::fake(['I know that package. What are you building with it?']);
 
@@ -209,7 +223,9 @@ it('continues the training request when utterance embedding generation fails', f
     ]);
 
     Transcription::fake(['lara con']);
-    Embeddings::fake([[[0.11, 0.22, 0.33]]]);
+    Embeddings::fake([
+        [array_fill(0, 1536, 0.11)],
+    ]);
     TrainingInterpretationAgent::fake(['Laracon']);
     TrainingAssistantReplyAgent::fake(['That sounds right.']);
 
@@ -250,7 +266,9 @@ it('auto-saves a new training example as accepted when transcript confidence is 
             ]);
     });
 
-    Embeddings::fake([[[0.11, 0.22, 0.33]]]);
+    Embeddings::fake([
+        [array_fill(0, 1536, 0.11)],
+    ]);
     TrainingInterpretationAgent::fake(['Laracon']);
     TrainingAssistantReplyAgent::fake(['Are you talking about Laracon?']);
 
@@ -293,7 +311,9 @@ it('auto-saves a new training example as pending when transcript confidence is b
             ]);
     });
 
-    Embeddings::fake([[[0.11, 0.22, 0.33]]]);
+    Embeddings::fake([
+        [array_fill(0, 1536, 0.11)],
+    ]);
     TrainingInterpretationAgent::fake(['Laracon']);
     TrainingAssistantReplyAgent::fake(['Are you talking about Laracon?']);
 
@@ -311,6 +331,114 @@ it('auto-saves a new training example as pending when transcript confidence is b
 
     expect($trainingExample->confirmation_type)->toBe(TrainingExampleConfirmationType::Pending);
     expect($trainingExample->embedding_input)->not->toBeNull();
+});
+
+it('keeps a high-confidence transcript pending when speaker confidence is still borderline', function () {
+    config()->set('training.acceptance.auto_accept_threshold', 0.8);
+    config()->set('training.acceptance.auto_accept_speaker_threshold', 0.8);
+    config()->set('training.interpretation.provider', 'openai');
+    config()->set('training.interpretation.model', 'gpt-4.1-mini');
+    config()->set('training.reply.provider', 'openai');
+    config()->set('training.reply.model', 'gpt-4.1-mini');
+
+    $this->mock(AudioTranscriptionService::class, function (MockInterface $mock): void {
+        $mock->shouldReceive('typedFallback')
+            ->once()
+            ->with('lara con')
+            ->andReturn([
+                'text' => 'lara con',
+                'audio_path' => null,
+                'raw_response' => [
+                    'provider' => 'typed_fallback',
+                    'source' => 'typed_message',
+                    'transcript_confidence' => 0.95,
+                ],
+            ]);
+    });
+
+    $this->mock(SpeakerVerificationService::class, function (MockInterface $mock): void {
+        $mock->shouldReceive('typedFallback')
+            ->once()
+            ->andReturn([
+                'speaker_type' => SpeakerType::User,
+                'speaker_confidence' => 0.74,
+                'voice_profile_id' => null,
+                'utterance_embedding' => [],
+                'raw_response' => [
+                    'fallback' => true,
+                    'reason' => 'typed_fallback',
+                    'speaker_type' => 'user',
+                ],
+            ]);
+    });
+
+    Embeddings::fake([[[0.11, 0.22, 0.33]]]);
+    TrainingInterpretationAgent::fake(['Laracon']);
+    TrainingAssistantReplyAgent::fake(['Are you talking about Laracon?']);
+
+    $response = $this->postJson('/api/training/chat', [
+        'typed_message' => 'lara con',
+    ]);
+
+    $trainingExample = TrainingExample::query()->sole();
+
+    $response
+        ->assertSuccessful()
+        ->assertJsonPath('transcript_confidence', 0.95)
+        ->assertJsonPath('speaker_confidence', 0.74)
+        ->assertJsonPath('user_message.confirmation_type', 'pending');
+
+    expect($trainingExample->confirmation_type)->toBe(TrainingExampleConfirmationType::Pending);
+});
+
+it('skips interpretation for very short low-confidence user turns and falls back to the raw transcript', function () {
+    config()->set('training.pipeline.min_confidence_for_interpretation', 0.45);
+    config()->set('training.pipeline.min_characters_for_interpretation', 5);
+    config()->set('training.reply.provider', 'openai');
+    config()->set('training.reply.model', 'gpt-4.1-mini');
+
+    $this->mock(AudioTranscriptionService::class, function (MockInterface $mock): void {
+        $mock->shouldReceive('typedFallback')
+            ->once()
+            ->with('uh')
+            ->andReturn([
+                'text' => 'uh',
+                'audio_path' => null,
+                'raw_response' => [
+                    'provider' => 'typed_fallback_override',
+                    'source' => 'typed_message',
+                    'transcript_confidence' => 0.2,
+                ],
+            ]);
+    });
+
+    Embeddings::fake([
+        [array_fill(0, 1536, 0.11)],
+    ]);
+    TrainingAssistantReplyAgent::fake(['Could you clarify what you mean by that?']);
+
+    $response = $this->postJson('/api/training/chat', [
+        'typed_message' => 'uh',
+    ]);
+
+    $trainingExample = TrainingExample::query()->sole();
+
+    $response
+        ->assertSuccessful()
+        ->assertJsonPath('raw_transcript', 'uh')
+        ->assertJsonPath('interpreted_text', null)
+        ->assertJsonPath('assistant_reply', 'Could you clarify what you mean by that?')
+        ->assertJsonPath('user_message.content', 'uh')
+        ->assertJsonPath('user_message.confirmation_type', 'pending')
+        ->assertJsonPath('debug.interpretation.reason', 'very_short_transcript');
+
+    expect($trainingExample->confirmation_type)->toBe(TrainingExampleConfirmationType::Pending);
+
+    TrainingInterpretationAgent::assertNeverPrompted();
+    TrainingAssistantReplyAgent::assertPrompted(function (AgentPrompt $prompt) {
+        return $prompt->contains('The only available user input is the raw transcript.')
+            && $prompt->contains("User message:\nuh");
+    });
 });
 
 it('validates that audio or typed fallback is provided', function () {
@@ -338,6 +466,16 @@ it('validates uploaded audio input', function () {
 it('validates the typed fallback payload', function () {
     $response = $this->postJson('/api/training/chat', [
         'typed_message' => ['not-a-string'],
+    ]);
+
+    $response
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['typed_message']);
+});
+
+it('rejects blank typed fallback messages', function () {
+    $response = $this->postJson('/api/training/chat', [
+        'typed_message' => '   ',
     ]);
 
     $response
@@ -382,6 +520,12 @@ it('appends a new user and assistant message to an existing training session', f
         ->assertJsonPath('assistant_message.content', 'That makes sense. Meeting other Laravel developers can be the best part.');
 
     expect($session->fresh()->messages)->toHaveCount(4);
+    expect($session->fresh()->messages->pluck('content')->all())->toBe([
+        'Laracon Europe',
+        'What do you like about it?',
+        'The hallway conversations',
+        'That makes sense. Meeting other Laravel developers can be the best part.',
+    ]);
 });
 
 it('falls back to the raw transcript when interpretation generation fails during chat', function () {

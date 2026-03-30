@@ -8,6 +8,7 @@ use App\Models\Message;
 use App\Models\Session;
 use App\SessionMode;
 use App\SpeakerType;
+use App\Support\ConversationTurnMeta;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
@@ -106,12 +107,15 @@ class TrainingSessionData
             'turns_count' => $userMessages->count(),
             'saved_examples_count' => $userMessages->filter(fn (Message $message): bool => $message->trainingExample !== null)->count(),
             'turns' => $userMessages->map(function (Message $message): array {
+                $metadata = is_array($message->metadata) ? $message->metadata : null;
+
                 return [
                     'id' => $message->id,
                     'user_message_id' => $message->id,
                     'assistant_message_id' => $message->assistantReply?->id,
                     'language_id' => $message->language_id,
                     'language' => $this->serializeLanguage($message->language),
+                    'created_at' => $message->created_at?->toIso8601String(),
                     'raw_transcript' => $message->raw_transcript,
                     'interpreted_text' => $message->interpreted_text,
                     'correction' => $message->content,
@@ -125,6 +129,8 @@ class TrainingSessionData
                     'transcript_confidence' => $this->transcriptConfidenceFor($message),
                     'debug' => null,
                     'is_trainable' => $message->speaker_type === SpeakerType::User,
+                    ...ConversationTurnMeta::speakerVerificationFields($metadata),
+                    ...ConversationTurnMeta::retrievalFields($metadata),
                 ];
             })->all(),
         ];

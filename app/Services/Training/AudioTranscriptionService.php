@@ -20,12 +20,14 @@ class AudioTranscriptionService
     /**
      * @return array{text: string, audio_path: string, raw_response: array<string, mixed>}
      */
-    public function transcribe(UploadedFile $audio): array
+    public function transcribe(UploadedFile $audio, ?string $language = null): array
     {
+        $startedAt = microtime(true);
         $provider = (string) config('training.transcription.provider');
         $providerKey = (string) config("ai.providers.{$provider}.key");
         $disk = (string) config('training.audio.disk');
         $directory = trim((string) config('training.audio.directory'), '/');
+        $resolvedLanguage = $this->resolveLanguage($language);
 
         if (blank($providerKey)) {
             throw new RuntimeException(sprintf(
@@ -43,20 +45,55 @@ class AudioTranscriptionService
             timeout: (int) config('training.transcription.timeout'),
         );
 
-        try {
-            $response = Transcription::fromPath($normalizedAudio['absolute_path'], 'audio/wav')
-                ->language((string) config('training.transcription.language'))
-                ->timeout((int) config('training.transcription.timeout'))
-                ->generate(
-                    provider: $provider,
-                    model: (string) config('training.transcription.model'),
-                );
-        } catch (Throwable $exception) {
+        $attempts = max(1, (int) config('training.pipeline.transcription_retry_attempts', 2));
+        $response = null;
+        $lastException = null;
+        $attemptsUsed = 0;
+
+        for ($attempt = 1; $attempt <= $attempts; $attempt++) {
+            $attemptsUsed = $attempt;
+
+            try {
+                $response = Transcription::fromPath($normalizedAudio['absolute_path'], 'audio/wav')
+                    ->language($resolvedLanguage)
+                    ->timeout((int) config('training.transcription.timeout'))
+                    ->generate(
+                        provider: $provider,
+                        model: (string) config('training.transcription.model'),
+                    );
+
+                break;
+            } catch (Throwable $exception) {
+                $lastException = $exception;
+
+                if ($attempt === $attempts) {
+                    break;
+                }
+
+                usleep($this->retryDelayMicroseconds());
+            }
+        }
+
+        if (! $response) {
+            $errorMessage = filled(trim((string) $lastException?->getMessage()))
+                ? sprintf('Transcription failed: %s', trim((string) $lastException?->getMessage()))
+                : 'Transcription failed.';
+
+            TrainingDebugLogger::transcription([
+                'source' => 'audio',
+                'provider' => $provider,
+                'model' => (string) config('training.transcription.model'),
+                'requested_language' => $language,
+                'resolved_language' => $resolvedLanguage,
+                'duration_ms' => $this->elapsedMilliseconds($startedAt),
+                'attempts' => $attemptsUsed,
+                'failed' => true,
+                'error' => $errorMessage,
+            ]);
+
             throw new RuntimeException(
-                filled(trim($exception->getMessage()))
-                    ? sprintf('Transcription failed: %s', trim($exception->getMessage()))
-                    : 'Transcription failed.',
-                previous: $exception,
+                $errorMessage,
+                previous: $lastException,
             );
         }
 
@@ -72,9 +109,14 @@ class AudioTranscriptionService
             'source' => 'audio',
             'provider' => $provider,
             'model' => (string) config('training.transcription.model'),
-            'language' => Arr::get($meta, 'language', (string) config('training.transcription.language')),
+            'requested_language' => $language,
+            'resolved_language' => $resolvedLanguage,
+            'language' => Arr::get($meta, 'language', $resolvedLanguage),
             'transcript_confidence' => $transcriptConfidence,
             'text' => $text,
+            'duration_ms' => $this->elapsedMilliseconds($startedAt),
+            'attempts' => $attemptsUsed,
+            'failed' => false,
         ]);
 
         return [
@@ -83,6 +125,8 @@ class AudioTranscriptionService
             'raw_response' => [
                 ...$meta,
                 'usage' => $response->usage->toArray(),
+                'requested_language' => $language,
+                'resolved_language' => $resolvedLanguage,
                 'transcript_confidence' => $transcriptConfidence,
                 'text' => $text,
             ],
@@ -106,6 +150,9 @@ class AudioTranscriptionService
             'language' => null,
             'transcript_confidence' => 1.0,
             'text' => $transcript,
+            'duration_ms' => 0,
+            'attempts' => 1,
+            'failed' => false,
         ]);
 
         return [
@@ -131,5 +178,26 @@ class AudioTranscriptionService
         }
 
         return max(0.0, min(1.0, (float) $candidate));
+    }
+
+    private function resolveLanguage(?string $language): string
+    {
+        $candidate = trim((string) $language);
+
+        if ($candidate !== '') {
+            return $candidate;
+        }
+
+        return (string) config('training.transcription.language');
+    }
+
+    private function retryDelayMicroseconds(): int
+    {
+        return max(0, (int) config('training.pipeline.retry_delay_ms', 200)) * 1000;
+    }
+
+    private function elapsedMilliseconds(float $startedAt): int
+    {
+        return (int) round((microtime(true) - $startedAt) * 1000);
     }
 }

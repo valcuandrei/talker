@@ -24,6 +24,11 @@ const mainNavItems: NavItem[] = [
         icon: LayoutGrid,
     },
     {
+        title: 'Live Sessions',
+        href: '/live-sessions',
+        icon: MessagesSquare,
+    },
+    {
         title: 'Training',
         href: training(),
         icon: MessagesSquare,

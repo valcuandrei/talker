@@ -20,11 +20,14 @@ class UtteranceEmbeddingService
      */
     public function embedStoredAudio(?string $audioPath): array
     {
+        $startedAt = microtime(true);
         if (blank($audioPath)) {
             TrainingDebugLogger::utteranceEmbedding([
                 'generated' => false,
                 'reason' => 'missing_audio_path',
                 'dimension' => null,
+                'duration_ms' => 0,
+                'fallback' => true,
             ]);
 
             return [
@@ -41,6 +44,8 @@ class UtteranceEmbeddingService
                 'generated' => false,
                 'reason' => 'pgvector_unavailable',
                 'dimension' => null,
+                'duration_ms' => $this->elapsedMilliseconds($startedAt),
+                'fallback' => true,
             ]);
 
             return [
@@ -63,6 +68,8 @@ class UtteranceEmbeddingService
                 'dimension' => count($result['embedding']),
                 'provider' => data_get($result['raw_response'], 'provider'),
                 'model' => data_get($result['raw_response'], 'model'),
+                'duration_ms' => $this->elapsedMilliseconds($startedAt),
+                'fallback' => false,
             ]);
 
             return [
@@ -77,6 +84,8 @@ class UtteranceEmbeddingService
                 'reason' => 'service_failure',
                 'dimension' => null,
                 'error' => filled(trim($exception->getMessage())) ? trim($exception->getMessage()) : null,
+                'duration_ms' => $this->elapsedMilliseconds($startedAt),
+                'fallback' => true,
             ]);
 
             return [
@@ -103,5 +112,10 @@ class UtteranceEmbeddingService
         return DB::table('pg_extension')
             ->where('extname', 'vector')
             ->exists();
+    }
+
+    private function elapsedMilliseconds(float $startedAt): int
+    {
+        return (int) round((microtime(true) - $startedAt) * 1000);
     }
 }

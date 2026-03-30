@@ -3,12 +3,15 @@
 namespace App\Services\Training;
 
 use App\MessageRole;
+use App\Models\Language;
 use App\Models\Message;
 use App\Models\Session;
 use App\Services\Language\ResolveLanguageService;
 use App\Services\Voice\SpeakerVerificationService;
 use App\SessionMode;
 use App\SpeakerType;
+use App\Support\ConversationTurnMeta;
+use App\Support\Debug\TrainingDebugLogger;
 use App\TrainingExampleConfirmationType;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
@@ -52,35 +55,60 @@ class TrainingConversationService
         ?int $contextProfileId = null,
         ?int $userId = null,
     ): array {
+        $pipelineStartedAt = microtime(true);
         $session = $this->resolveSession(
             sessionId: $sessionId,
             userId: $userId,
             subject: $subject,
             languageId: $languageId,
         );
+        $resolvedTranscriptionLanguage = $this->resolveTranscriptionLanguage(
+            requestedLanguageId: $languageId,
+            session: $session,
+            userId: $userId,
+        );
 
         $canonicalHistory = $this->canonicalHistory($session);
 
+        $transcriptionStartedAt = microtime(true);
         $transcription = $audio
-            ? $this->audioTranscriptionService->transcribe($audio)
+            ? $this->audioTranscriptionService->transcribe($audio, $resolvedTranscriptionLanguage['code'])
             : $this->audioTranscriptionService->typedFallback((string) $typedMessage);
+        $transcriptionDurationMs = $this->elapsedMilliseconds($transcriptionStartedAt);
 
+        $speakerVerificationStartedAt = microtime(true);
         $speakerVerification = $audio
             ? $this->speakerVerificationService->classifyStoredAudio($transcription['audio_path'], $userId)
             : $this->speakerVerificationService->typedFallback();
+        $speakerVerificationDurationMs = $this->elapsedMilliseconds($speakerVerificationStartedAt);
 
         $shouldInterpret = $speakerVerification['speaker_type'] === SpeakerType::User;
-        $utteranceEmbedding = ($audio && $shouldInterpret)
+        $providerTranscriptConfidence = $this->extractTranscriptConfidence($transcription['raw_response']);
+        $preInterpretationConfidence = $this->transcriptConfidenceEstimator->resolve(
+            providerConfidence: $providerTranscriptConfidence,
+            rawTranscript: $transcription['text'],
+        );
+        $interpretationSkipReason = $shouldInterpret
+            ? $this->interpretationSkipReason($transcription['text'], $preInterpretationConfidence)
+            : 'speaker_type_'.$speakerVerification['speaker_type']->value;
+        $shouldGenerateUtteranceEmbedding = $audio && $shouldInterpret && $interpretationSkipReason === null;
+
+        $utteranceEmbeddingStartedAt = microtime(true);
+        $utteranceEmbedding = $shouldGenerateUtteranceEmbedding
             ? $this->utteranceEmbeddingService->embedStoredAudio($transcription['audio_path'])
             : [
                 'embedding' => null,
                 'raw_response' => [
                     'skipped' => true,
-                    'reason' => $audio ? 'speaker_type_'.$speakerVerification['speaker_type']->value : 'typed_fallback',
+                    'reason' => $audio
+                        ? ($interpretationSkipReason ?? 'speaker_type_'.$speakerVerification['speaker_type']->value)
+                        : 'typed_fallback',
                 ],
             ];
+        $utteranceEmbeddingDurationMs = $this->elapsedMilliseconds($utteranceEmbeddingStartedAt);
 
-        $interpretation = $shouldInterpret
+        $interpretationStartedAt = microtime(true);
+        $interpretation = ($shouldInterpret && $interpretationSkipReason === null)
             ? $this->trainingInterpretationService->interpret(
                 $transcription['text'],
                 $canonicalHistory,
@@ -98,12 +126,13 @@ class TrainingConversationService
                 ],
                 'raw_response' => [
                     'skipped' => true,
-                    'reason' => 'speaker_type_'.$speakerVerification['speaker_type']->value,
+                    'reason' => $interpretationSkipReason,
                 ],
             ];
+        $interpretationDurationMs = $this->elapsedMilliseconds($interpretationStartedAt);
 
         $transcriptConfidence = $this->transcriptConfidenceEstimator->resolve(
-            providerConfidence: $this->extractTranscriptConfidence($transcription['raw_response']),
+            providerConfidence: $providerTranscriptConfidence,
             rawTranscript: $transcription['text'],
             interpretedText: $interpretation['interpreted_text'],
             retrievalSimilarity: max(
@@ -115,12 +144,20 @@ class TrainingConversationService
         $messageMetadata = array_filter([
             ...($contextProfileId !== null ? ['context_profile_id' => $contextProfileId] : []),
             'speaker_verification' => $speakerVerification['raw_response'],
+            'interpretation' => [
+                'skip_reason' => $interpretationSkipReason,
+                'retrieval_summary' => $interpretation['retrieval_summary'],
+            ],
         ], fn (mixed $value): bool => $value !== null);
+
+        $canonicalUserContent = filled($interpretation['interpreted_text'])
+            ? $interpretation['interpreted_text']
+            : $transcription['text'];
 
         $userMessageAttributes = [
             'language_id' => $session->language_id,
             'role' => MessageRole::User,
-            'content' => $shouldInterpret ? $interpretation['interpreted_text'] : $transcription['text'],
+            'content' => $shouldInterpret ? $canonicalUserContent : $transcription['text'],
             'raw_transcript' => $transcription['text'],
             'interpreted_text' => $interpretation['interpreted_text'],
             'audio_path' => $transcription['audio_path'],
@@ -142,13 +179,17 @@ class TrainingConversationService
         if ($shouldInterpret) {
             $trainingExample = $this->upsertTrainingExampleService->handle(
                 message: $userMessage,
-                confirmationType: $this->confirmationTypeFor($transcriptConfidence ?? 0.0),
+                confirmationType: $this->confirmationTypeFor(
+                    $transcriptConfidence ?? 0.0,
+                    $speakerVerification['speaker_confidence'],
+                ),
                 transcriptConfidence: $transcriptConfidence,
             );
 
             $userMessage->setRelation('trainingExample', $trainingExample);
         }
 
+        $assistantReplyStartedAt = microtime(true);
         $assistantReply = $shouldInterpret
             ? $this->trainingAssistantReplyService->reply(
                 rawTranscript: $userMessage->raw_transcript,
@@ -157,6 +198,7 @@ class TrainingConversationService
                 sessionSubject: $session->subject,
             )
             : null;
+        $assistantReplyDurationMs = $this->elapsedMilliseconds($assistantReplyStartedAt);
 
         $assistantMessage = $assistantReply
             ? $session->messages()->create([
@@ -181,7 +223,7 @@ class TrainingConversationService
             'assistant_message' => $assistantMessage ? $this->serializeMessage($assistantMessage) : null,
         ];
 
-        if (app()->hasDebugModeEnabled()) {
+        if ($this->shouldExposeDebugPayload()) {
             $response['debug'] = [
                 'transcription' => $transcription['raw_response'],
                 'interpretation' => $interpretation['raw_response'],
@@ -193,6 +235,25 @@ class TrainingConversationService
                 ],
             ];
         }
+
+        TrainingDebugLogger::pipeline([
+            'mode' => 'training',
+            'session_id' => $session->id,
+            'speaker_type' => $speakerVerification['speaker_type'],
+            'transcription_ms' => $transcriptionDurationMs,
+            'speaker_verification_ms' => $speakerVerificationDurationMs,
+            'utterance_embedding_ms' => $utteranceEmbeddingDurationMs,
+            'interpretation_ms' => $interpretationDurationMs,
+            'assistant_reply_ms' => $assistantReplyDurationMs,
+            'total_ms' => $this->elapsedMilliseconds($pipelineStartedAt),
+            'transcription_failed' => false,
+            'speaker_fallback' => (bool) Arr::get($speakerVerification['raw_response'], 'fallback', false),
+            'utterance_embedding_skipped' => (bool) Arr::get($utteranceEmbedding['raw_response'], 'skipped', false),
+            'interpretation_skipped' => (bool) Arr::get($interpretation['raw_response'], 'skipped', false),
+            'interpretation_fallback' => (bool) Arr::get($interpretation['raw_response'], 'fallback', false),
+            'retrieval_used' => ((int) Arr::get($interpretation, 'retrieval_summary.examples_used', 0)) > 0,
+            'retrieval_skipped' => (bool) Arr::get($interpretation['raw_response'], 'retrieval_skipped', false),
+        ]);
 
         return $response;
     }
@@ -276,12 +337,15 @@ class TrainingConversationService
      */
     private function serializeMessage(Message $message): array
     {
+        $metadata = is_array($message->metadata) ? $message->metadata : null;
+
         return [
             'id' => $message->id,
             'session_id' => $message->session_id,
             'language_id' => $message->language_id,
             'reply_to_message_id' => $message->reply_to_message_id,
             'role' => $message->role->value,
+            'created_at' => $message->created_at?->toIso8601String(),
             'content' => $message->content,
             'raw_transcript' => $message->raw_transcript,
             'interpreted_text' => $message->interpreted_text,
@@ -292,7 +356,9 @@ class TrainingConversationService
             'is_corrected' => $message->is_corrected,
             'confirmation_type' => $message->trainingExample?->confirmation_type?->value,
             'transcript_confidence' => $this->transcriptConfidenceFromMessage($message),
-            'metadata' => $message->metadata,
+            'metadata' => $metadata,
+            ...ConversationTurnMeta::speakerVerificationFields($metadata),
+            ...ConversationTurnMeta::retrievalFields($metadata),
         ];
     }
 
@@ -307,9 +373,12 @@ class TrainingConversationService
         return max(0.0, min(1.0, (float) $confidence));
     }
 
-    private function confirmationTypeFor(float $transcriptConfidence): TrainingExampleConfirmationType
+    private function confirmationTypeFor(float $transcriptConfidence, ?float $speakerConfidence): TrainingExampleConfirmationType
     {
-        if ($transcriptConfidence >= (float) config('training.acceptance.auto_accept_threshold', 0.85)) {
+        if (
+            $transcriptConfidence >= (float) config('training.acceptance.auto_accept_threshold', 0.85)
+            && ($speakerConfidence ?? 0.0) >= (float) config('training.acceptance.auto_accept_speaker_threshold', 0.75)
+        ) {
             return TrainingExampleConfirmationType::Accepted;
         }
 
@@ -340,5 +409,55 @@ class TrainingConversationService
             SpeakerType::Unknown => 'Unknown speaker: '.$message->content,
             default => $message->content,
         };
+    }
+
+    private function interpretationSkipReason(string $rawTranscript, float $preInterpretationConfidence): ?string
+    {
+        if (mb_strlen(trim($rawTranscript)) < (int) config('training.pipeline.min_characters_for_interpretation', 5)) {
+            return 'very_short_transcript';
+        }
+
+        if ($preInterpretationConfidence < (float) config('training.pipeline.min_confidence_for_interpretation', 0.45)) {
+            return 'low_transcript_confidence';
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array{id: int|null, code: string|null}
+     */
+    private function resolveTranscriptionLanguage(?int $requestedLanguageId, Session $session, ?int $userId): array
+    {
+        $resolvedLanguageId = $requestedLanguageId
+            ?? $session->language_id
+            ?? $this->resolveLanguageService->forUser($userId);
+
+        if ($resolvedLanguageId === null) {
+            return [
+                'id' => null,
+                'code' => null,
+            ];
+        }
+
+        /** @var Language|null $language */
+        $language = Language::query()
+            ->select(['id', 'code'])
+            ->find($resolvedLanguageId);
+
+        return [
+            'id' => $language?->id ?? $resolvedLanguageId,
+            'code' => $language?->code,
+        ];
+    }
+
+    private function elapsedMilliseconds(float $startedAt): int
+    {
+        return (int) round((microtime(true) - $startedAt) * 1000);
+    }
+
+    private function shouldExposeDebugPayload(): bool
+    {
+        return app()->environment('local') || app()->runningUnitTests();
     }
 }

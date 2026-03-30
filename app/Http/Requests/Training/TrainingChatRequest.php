@@ -30,7 +30,7 @@ class TrainingChatRequest extends FormRequest
                 'required_without:typed_message',
                 File::types(['wav', 'mp3', 'm4a', 'webm', 'ogg', 'mp4', 'mpeg'])->max(25 * 1024),
             ],
-            'typed_message' => ['nullable', 'required_without:audio', 'string'],
+            'typed_message' => ['nullable', 'required_without:audio', 'string', 'not_regex:/^\s*$/'],
             'session_id' => ['nullable', 'integer', 'exists:chat_sessions,id'],
             'subject' => ['nullable', 'string', 'max:255'],
             'language_id' => ['nullable', 'integer', 'exists:languages,id'],

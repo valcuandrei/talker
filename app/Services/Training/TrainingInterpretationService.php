@@ -35,28 +35,56 @@ class TrainingInterpretationService
         ?int $languageId = null,
         ?array $queryUtteranceEmbedding = null,
     ): array {
-        $similarExamples = $this->retrieveSimilarTrainingExamplesService->search(
-            $this->buildRetrievalQuery($rawTranscript, $sessionSubject, $contextHints),
-            $this->retrievalLimit(),
-            languageId: $languageId,
-            utteranceEmbedding: $queryUtteranceEmbedding,
-        );
+        $startedAt = microtime(true);
+        $retrievalSkipReason = null;
+
+        try {
+            $similarExamples = $this->retrieveSimilarTrainingExamplesService->search(
+                $this->buildRetrievalQuery($rawTranscript, $sessionSubject, $contextHints),
+                $this->retrievalLimit(),
+                languageId: $languageId,
+                utteranceEmbedding: $queryUtteranceEmbedding,
+            );
+        } catch (Throwable $exception) {
+            report($exception);
+            $retrievalSkipReason = 'retrieval_failure';
+            $similarExamples = new Collection;
+        }
 
         $provider = (string) config('training.interpretation.provider');
         $model = (string) config('training.interpretation.model');
-        $timeout = (int) config('training.interpretation.timeout');
+        $attempts = max(1, (int) config('training.pipeline.interpretation_retry_attempts', 2));
+        $response = null;
+        $lastException = null;
+        $attemptsUsed = 0;
 
-        try {
-            $response = TrainingInterpretationAgent::make(
-                history: $history,
-                sessionSubject: $sessionSubject,
-            )->prompt(
-                $this->buildInterpretationPrompt($rawTranscript, $similarExamples),
-                provider: $provider,
-                model: $model,
-                timeout: $timeout,
-            );
-        } catch (Throwable $exception) {
+        for ($attempt = 1; $attempt <= $attempts; $attempt++) {
+            $attemptsUsed = $attempt;
+
+            try {
+                $response = TrainingInterpretationAgent::make(
+                    history: $history,
+                    sessionSubject: $sessionSubject,
+                )->prompt(
+                    $this->buildInterpretationPrompt($rawTranscript, $similarExamples),
+                    provider: $provider,
+                    model: $model,
+                    timeout: (int) config('training.interpretation.timeout'),
+                );
+
+                break;
+            } catch (Throwable $exception) {
+                $lastException = $exception;
+
+                if ($attempt === $attempts) {
+                    break;
+                }
+
+                usleep(max(0, (int) config('training.pipeline.retry_delay_ms', 200)) * 1000);
+            }
+        }
+
+        if (! $response) {
             $retrievalSummary = $this->summarizeRetrievedExamples($similarExamples);
 
             return $this->fallbackInterpretation(
@@ -64,7 +92,10 @@ class TrainingInterpretationService
                 $provider,
                 $model,
                 $retrievalSummary,
-                $exception,
+                $lastException,
+                $retrievalSkipReason,
+                $this->elapsedMilliseconds($startedAt),
+                $attemptsUsed,
             );
         }
 
@@ -77,6 +108,10 @@ class TrainingInterpretationService
                 $provider,
                 $model,
                 $retrievalSummary,
+                null,
+                $retrievalSkipReason,
+                $this->elapsedMilliseconds($startedAt),
+                $attemptsUsed,
             );
         }
 
@@ -85,6 +120,11 @@ class TrainingInterpretationService
             'interpreted_text' => $interpretedText,
             'used_retrieved_examples' => $similarExamples->isNotEmpty(),
             'injected_examples_count' => min($similarExamples->count(), $this->retrievalLimit()),
+            'retrieval_skipped' => $retrievalSkipReason !== null,
+            'retrieval_skip_reason' => $retrievalSkipReason,
+            'duration_ms' => $this->elapsedMilliseconds($startedAt),
+            'attempts' => $attemptsUsed,
+            'fallback' => false,
         ]);
 
         return [
@@ -94,6 +134,9 @@ class TrainingInterpretationService
                 ...$response->meta->toArray(),
                 'usage' => $response->usage->toArray(),
                 'text' => $interpretedText,
+                'retrieval_skipped' => $retrievalSkipReason !== null,
+                'retrieval_skip_reason' => $retrievalSkipReason,
+                'attempts' => $attemptsUsed,
             ],
         ];
     }
@@ -120,6 +163,9 @@ class TrainingInterpretationService
         string $model,
         ?array $retrievalSummary = null,
         ?Throwable $exception = null,
+        ?string $retrievalSkipReason = null,
+        ?int $durationMs = null,
+        int $attemptsUsed = 1,
     ): array {
         $interpretedText = trim($rawTranscript);
         $retrievalSummary ??= [
@@ -135,6 +181,10 @@ class TrainingInterpretationService
             'injected_examples_count' => min($retrievalSummary['examples_used'], $this->retrievalLimit()),
             'fallback' => true,
             'error' => filled(trim((string) $exception?->getMessage())) ? trim((string) $exception?->getMessage()) : null,
+            'retrieval_skipped' => $retrievalSkipReason !== null,
+            'retrieval_skip_reason' => $retrievalSkipReason,
+            'duration_ms' => $durationMs,
+            'attempts' => $attemptsUsed,
         ]);
 
         return [
@@ -147,6 +197,9 @@ class TrainingInterpretationService
                 'source' => 'raw_transcript',
                 'text' => $interpretedText,
                 'error' => filled(trim((string) $exception?->getMessage())) ? trim((string) $exception?->getMessage()) : null,
+                'retrieval_skipped' => $retrievalSkipReason !== null,
+                'retrieval_skip_reason' => $retrievalSkipReason,
+                'attempts' => $attemptsUsed,
             ], fn (mixed $value): bool => $value !== null),
         ];
     }
@@ -260,5 +313,10 @@ class TrainingInterpretationService
             ->max();
 
         return is_numeric($value) ? (float) $value : null;
+    }
+
+    private function elapsedMilliseconds(float $startedAt): int
+    {
+        return (int) round((microtime(true) - $startedAt) * 1000);
     }
 }

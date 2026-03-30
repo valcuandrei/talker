@@ -67,6 +67,14 @@ class TrainingDebugLogger
 
     /**
      * @param  array<string, mixed>  $data
+     */
+    public static function pipeline(array $data): void
+    {
+        self::log('pipeline', $data);
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
      * @return array<string, mixed>
      */
     private static function normalize(array $data): array

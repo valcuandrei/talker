@@ -40,6 +40,12 @@ const breadcrumbs: BreadcrumbItem[] = [
                     >
                         Open Training Sessions
                     </Link>
+                    <Link
+                        href="/live-sessions"
+                        class="ml-3 inline-flex items-center rounded-full border border-border/70 bg-background/80 px-5 py-2.5 text-sm font-medium text-foreground shadow-xs transition hover:bg-background"
+                    >
+                        Open Live Sessions
+                    </Link>
                 </div>
             </section>
 
