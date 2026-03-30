@@ -3,6 +3,7 @@
 namespace App\Services\Training;
 
 use App\Services\Voice\SpeakerVerificationClient;
+use App\Support\Debug\TrainingDebugLogger;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
@@ -20,6 +21,12 @@ class UtteranceEmbeddingService
     public function embedStoredAudio(?string $audioPath): array
     {
         if (blank($audioPath)) {
+            TrainingDebugLogger::utteranceEmbedding([
+                'generated' => false,
+                'reason' => 'missing_audio_path',
+                'dimension' => null,
+            ]);
+
             return [
                 'embedding' => null,
                 'raw_response' => [
@@ -30,6 +37,12 @@ class UtteranceEmbeddingService
         }
 
         if (! $this->supportsStorage()) {
+            TrainingDebugLogger::utteranceEmbedding([
+                'generated' => false,
+                'reason' => 'pgvector_unavailable',
+                'dimension' => null,
+            ]);
+
             return [
                 'embedding' => null,
                 'raw_response' => [
@@ -45,12 +58,26 @@ class UtteranceEmbeddingService
                 basename($audioPath),
             );
 
+            TrainingDebugLogger::utteranceEmbedding([
+                'generated' => true,
+                'dimension' => count($result['embedding']),
+                'provider' => data_get($result['raw_response'], 'provider'),
+                'model' => data_get($result['raw_response'], 'model'),
+            ]);
+
             return [
                 'embedding' => $result['embedding'],
                 'raw_response' => $result['raw_response'],
             ];
         } catch (Throwable $exception) {
             report($exception);
+
+            TrainingDebugLogger::utteranceEmbedding([
+                'generated' => false,
+                'reason' => 'service_failure',
+                'dimension' => null,
+                'error' => filled(trim($exception->getMessage())) ? trim($exception->getMessage()) : null,
+            ]);
 
             return [
                 'embedding' => null,

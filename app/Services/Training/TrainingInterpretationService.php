@@ -4,6 +4,7 @@ namespace App\Services\Training;
 
 use App\Ai\Agents\TrainingInterpretationAgent;
 use App\Models\TrainingExample;
+use App\Support\Debug\TrainingDebugLogger;
 use Illuminate\Database\Eloquent\Collection;
 use Throwable;
 
@@ -48,14 +49,32 @@ class TrainingInterpretationService
                 timeout: $timeout,
             );
         } catch (Throwable $exception) {
-            return $this->fallbackInterpretation($rawTranscript, $provider, $model, $exception);
+            return $this->fallbackInterpretation(
+                $rawTranscript,
+                $provider,
+                $model,
+                $similarExamples->count(),
+                $exception,
+            );
         }
 
         $interpretedText = trim((string) $response);
 
         if ($interpretedText === '') {
-            return $this->fallbackInterpretation($rawTranscript, $provider, $model);
+            return $this->fallbackInterpretation(
+                $rawTranscript,
+                $provider,
+                $model,
+                $similarExamples->count(),
+            );
         }
+
+        TrainingDebugLogger::interpretation([
+            'raw_transcript' => $rawTranscript,
+            'interpreted_text' => $interpretedText,
+            'used_retrieved_examples' => $similarExamples->isNotEmpty(),
+            'injected_examples_count' => min($similarExamples->count(), $this->retrievalLimit()),
+        ]);
 
         return [
             'interpreted_text' => $interpretedText,
@@ -70,9 +89,23 @@ class TrainingInterpretationService
     /**
      * @return array{interpreted_text: string, raw_response: array<string, mixed>}
      */
-    private function fallbackInterpretation(string $rawTranscript, string $provider, string $model, ?Throwable $exception = null): array
-    {
+    private function fallbackInterpretation(
+        string $rawTranscript,
+        string $provider,
+        string $model,
+        int $retrievedExamplesCount = 0,
+        ?Throwable $exception = null,
+    ): array {
         $interpretedText = trim($rawTranscript);
+
+        TrainingDebugLogger::interpretation([
+            'raw_transcript' => $rawTranscript,
+            'interpreted_text' => $interpretedText,
+            'used_retrieved_examples' => $retrievedExamplesCount > 0,
+            'injected_examples_count' => min($retrievedExamplesCount, $this->retrievalLimit()),
+            'fallback' => true,
+            'error' => filled(trim((string) $exception?->getMessage())) ? trim((string) $exception?->getMessage()) : null,
+        ]);
 
         return [
             'interpreted_text' => $interpretedText,

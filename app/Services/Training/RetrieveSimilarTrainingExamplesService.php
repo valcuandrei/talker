@@ -5,6 +5,7 @@ namespace App\Services\Training;
 use App\Contracts\Embeddings\GeneratesEmbeddings;
 use App\Models\TrainingExample;
 use App\SpeakerType;
+use App\Support\Debug\TrainingDebugLogger;
 use App\TrainingExampleConfirmationType;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
@@ -47,6 +48,14 @@ class RetrieveSimilarTrainingExamplesService
             ->unique(fn (TrainingExample $trainingExample): int => $trainingExample->id)
             ->take($limit)
             ->values();
+
+        TrainingDebugLogger::retrieval([
+            'language_id' => $languageId,
+            'text_matches' => $textResults->count(),
+            'audio_matches' => $audioResults->count(),
+            'final_results' => $results->count(),
+            'selected_example_ids' => $results->pluck('id')->take(5)->all(),
+        ]);
 
         return $results;
     }

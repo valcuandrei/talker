@@ -3,6 +3,7 @@
 namespace App\Services\Training;
 
 use App\Services\Audio\StoredAudioNormalizer;
+use App\Support\Debug\TrainingDebugLogger;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Storage;
@@ -65,15 +66,25 @@ class AudioTranscriptionService
 
         $meta = $response->meta->toArray();
         $transcriptConfidence = $this->extractTranscriptConfidence($meta);
+        $text = trim((string) $response);
+
+        TrainingDebugLogger::transcription([
+            'source' => 'audio',
+            'provider' => $provider,
+            'model' => (string) config('training.transcription.model'),
+            'language' => Arr::get($meta, 'language', (string) config('training.transcription.language')),
+            'transcript_confidence' => $transcriptConfidence,
+            'text' => $text,
+        ]);
 
         return [
-            'text' => trim((string) $response),
+            'text' => $text,
             'audio_path' => $normalizedAudio['audio_path'],
             'raw_response' => [
                 ...$meta,
                 'usage' => $response->usage->toArray(),
                 'transcript_confidence' => $transcriptConfidence,
-                'text' => trim((string) $response),
+                'text' => $text,
             ],
         ];
     }
@@ -88,6 +99,14 @@ class AudioTranscriptionService
         if (blank($transcript)) {
             throw new RuntimeException('A typed fallback message is required when no audio is provided.');
         }
+
+        TrainingDebugLogger::transcription([
+            'source' => 'typed_fallback',
+            'provider' => 'typed_fallback',
+            'language' => null,
+            'transcript_confidence' => 1.0,
+            'text' => $transcript,
+        ]);
 
         return [
             'text' => $transcript,

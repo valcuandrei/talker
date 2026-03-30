@@ -5,6 +5,7 @@ namespace App\Services\Voice;
 use App\Models\VoiceProfile;
 use App\Models\VoiceSample;
 use App\SpeakerType;
+use App\Support\Debug\TrainingDebugLogger;
 use Illuminate\Support\Facades\Storage;
 use InvalidArgumentException;
 use Throwable;
@@ -29,6 +30,14 @@ class SpeakerVerificationService
         $voiceProfile = $this->activeProfile($userId);
 
         if (! $voiceProfile || ! is_array($voiceProfile->embedding) || $voiceProfile->embedding === []) {
+            TrainingDebugLogger::speakerVerification([
+                'speaker_type' => SpeakerType::Unknown,
+                'speaker_confidence' => null,
+                'user_threshold' => (float) config('speaker_verification.user_threshold', 0.78),
+                'unknown_threshold' => (float) config('speaker_verification.unknown_threshold', 0.58),
+                'reason' => 'no_active_profile',
+            ]);
+
             return [
                 'speaker_type' => SpeakerType::Unknown,
                 'speaker_confidence' => null,
@@ -50,6 +59,15 @@ class SpeakerVerificationService
         } catch (Throwable $exception) {
             report($exception);
 
+            TrainingDebugLogger::speakerVerification([
+                'speaker_type' => SpeakerType::Unknown,
+                'speaker_confidence' => null,
+                'user_threshold' => (float) config('speaker_verification.user_threshold', 0.78),
+                'unknown_threshold' => (float) config('speaker_verification.unknown_threshold', 0.58),
+                'reason' => 'service_failure',
+                'error' => trim((string) $exception->getMessage()),
+            ]);
+
             return [
                 'speaker_type' => SpeakerType::Unknown,
                 'speaker_confidence' => null,
@@ -69,6 +87,15 @@ class SpeakerVerificationService
             $result['utterance_embedding'],
         );
         $speakerType = $this->classifySimilarity($similarity);
+
+        TrainingDebugLogger::speakerVerification([
+            'speaker_type' => $speakerType,
+            'speaker_confidence' => $similarity,
+            'profile_similarity' => $result['similarity'],
+            'sample_count' => $voiceProfile->voiceSamples->count(),
+            'user_threshold' => (float) config('speaker_verification.user_threshold', 0.78),
+            'unknown_threshold' => (float) config('speaker_verification.unknown_threshold', 0.58),
+        ]);
 
         return [
             'speaker_type' => $speakerType,
