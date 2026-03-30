@@ -43,18 +43,21 @@ class RetrieveSimilarTrainingExamplesService
         );
 
         /** @var Collection<int, TrainingExample> $results */
-        $results = $textResults
-            ->concat($audioResults)
-            ->unique(fn (TrainingExample $trainingExample): int => $trainingExample->id)
-            ->take($limit)
-            ->values();
+        $results = $this->mergeResults($textResults, $audioResults, $limit);
 
         TrainingDebugLogger::retrieval([
             'language_id' => $languageId,
             'text_matches' => $textResults->count(),
             'audio_matches' => $audioResults->count(),
             'final_results' => $results->count(),
-            'selected_example_ids' => $results->pluck('id')->take(5)->all(),
+            'selected_examples' => $results
+                ->map(fn (TrainingExample $trainingExample): array => [
+                    'id' => $trainingExample->id,
+                    'source' => $trainingExample->getAttribute('retrieval_source'),
+                    'text_similarity' => $trainingExample->getAttribute('text_similarity'),
+                    'audio_similarity' => $trainingExample->getAttribute('audio_similarity'),
+                    'language_id' => $trainingExample->language_id,
+                ])->take(5)->values()->all(),
         ]);
 
         return $results;
@@ -98,7 +101,16 @@ class RetrieveSimilarTrainingExamplesService
             ->limit($limit)
             ->get();
 
-        return $results;
+        return $results->map(function (TrainingExample $trainingExample): TrainingExample {
+            $distance = $trainingExample->getAttribute('distance');
+            $similarity = is_numeric($distance)
+                ? round(max(0.0, 1 - (float) $distance), 4)
+                : null;
+
+            $trainingExample->setAttribute('text_similarity', $similarity);
+
+            return $trainingExample;
+        });
     }
 
     /**
@@ -161,7 +173,16 @@ class RetrieveSimilarTrainingExamplesService
             ->limit($limit)
             ->get();
 
-        return $results;
+        return $results->map(function (TrainingExample $trainingExample): TrainingExample {
+            $distance = $trainingExample->getAttribute('audio_distance');
+            $similarity = is_numeric($distance)
+                ? round(max(0.0, 1 - (float) $distance), 4)
+                : null;
+
+            $trainingExample->setAttribute('audio_similarity', $similarity);
+
+            return $trainingExample;
+        });
     }
 
     /**
@@ -178,6 +199,7 @@ class RetrieveSimilarTrainingExamplesService
 
                 $trainingExample->setAttribute('distance', 1 - $similarity);
                 $trainingExample->setAttribute('similarity', $similarity);
+                $trainingExample->setAttribute('text_similarity', round($similarity, 4));
 
                 return $trainingExample;
             })
@@ -222,5 +244,49 @@ class RetrieveSimilarTrainingExamplesService
     private function audioRetrievalLimit(): int
     {
         return max(1, min((int) config('training.utterance_embeddings.audio_limit', 3), 5));
+    }
+
+    /**
+     * @param  Collection<int, TrainingExample>  $textResults
+     * @param  Collection<int, TrainingExample>  $audioResults
+     * @return Collection<int, TrainingExample>
+     */
+    private function mergeResults(Collection $textResults, Collection $audioResults, int $limit): Collection
+    {
+        /** @var array<int, TrainingExample> $mergedById */
+        $mergedById = [];
+        $orderedIds = [];
+
+        foreach ($textResults as $trainingExample) {
+            $trainingExample->setAttribute('retrieval_source', 'text');
+            $trainingExample->setAttribute('audio_similarity', null);
+            $mergedById[$trainingExample->id] = $trainingExample;
+            $orderedIds[] = $trainingExample->id;
+        }
+
+        foreach ($audioResults as $trainingExample) {
+            $existing = $mergedById[$trainingExample->id] ?? null;
+
+            if ($existing instanceof TrainingExample) {
+                $existing->setAttribute('retrieval_source', 'both');
+                $existing->setAttribute('audio_similarity', $trainingExample->getAttribute('audio_similarity'));
+
+                continue;
+            }
+
+            $trainingExample->setAttribute('retrieval_source', 'audio');
+            $trainingExample->setAttribute('text_similarity', null);
+            $mergedById[$trainingExample->id] = $trainingExample;
+            $orderedIds[] = $trainingExample->id;
+        }
+
+        return new Collection(
+            collect($orderedIds)
+                ->unique()
+                ->take($limit)
+                ->map(fn (int $id): TrainingExample => $mergedById[$id])
+                ->values()
+                ->all(),
+        );
     }
 }

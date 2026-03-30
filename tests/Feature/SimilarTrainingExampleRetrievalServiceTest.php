@@ -108,6 +108,12 @@ it('returns only accepted and corrected training examples for retrieval memory',
     expect($results)->toHaveCount(3);
     expect($results->modelKeys())->toBe([$matchingExample->id, $secondaryExample->id, $audioOnlyExample->id]);
     expect($results->first()->message->content)->toBe('pest-e2e');
+    expect($results->first()->getAttribute('retrieval_source'))->toBe('text');
+    expect($results->first()->getAttribute('text_similarity'))->toBeFloat();
+    expect($results->first()->getAttribute('audio_similarity'))->toBeNull();
+    expect($results->last()->getAttribute('retrieval_source'))->toBe('audio');
+    expect($results->last()->getAttribute('text_similarity'))->toBeNull();
+    expect($results->last()->getAttribute('audio_similarity'))->toBeFloat();
     expect($results->pluck('confirmation_type')->all())->toBe([
         TrainingExampleConfirmationType::Accepted,
         TrainingExampleConfirmationType::Corrected,

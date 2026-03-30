@@ -17,7 +17,15 @@ class TrainingInterpretationService
     /**
      * @param  list<array{role: string, content: string}>  $history
      * @param  array<int, string>  $contextHints
-     * @return array{interpreted_text: string, raw_response: array<string, mixed>}
+     * @return array{
+     *     interpreted_text: string,
+     *     raw_response: array<string, mixed>,
+     *     retrieval_summary: array{
+     *         examples_used: int,
+     *         strongest_text_similarity: float|null,
+     *         strongest_audio_similarity: float|null
+     *     }
+     * }
      */
     public function interpret(
         string $rawTranscript,
@@ -49,23 +57,26 @@ class TrainingInterpretationService
                 timeout: $timeout,
             );
         } catch (Throwable $exception) {
+            $retrievalSummary = $this->summarizeRetrievedExamples($similarExamples);
+
             return $this->fallbackInterpretation(
                 $rawTranscript,
                 $provider,
                 $model,
-                $similarExamples->count(),
+                $retrievalSummary,
                 $exception,
             );
         }
 
         $interpretedText = trim((string) $response);
+        $retrievalSummary = $this->summarizeRetrievedExamples($similarExamples);
 
         if ($interpretedText === '') {
             return $this->fallbackInterpretation(
                 $rawTranscript,
                 $provider,
                 $model,
-                $similarExamples->count(),
+                $retrievalSummary,
             );
         }
 
@@ -78,6 +89,7 @@ class TrainingInterpretationService
 
         return [
             'interpreted_text' => $interpretedText,
+            'retrieval_summary' => $retrievalSummary,
             'raw_response' => [
                 ...$response->meta->toArray(),
                 'usage' => $response->usage->toArray(),
@@ -87,28 +99,47 @@ class TrainingInterpretationService
     }
 
     /**
-     * @return array{interpreted_text: string, raw_response: array<string, mixed>}
+     * @param  array{
+     *     examples_used: int,
+     *     strongest_text_similarity: float|null,
+     *     strongest_audio_similarity: float|null
+     * }|null  $retrievalSummary
+     * @return array{
+     *     interpreted_text: string,
+     *     raw_response: array<string, mixed>,
+     *     retrieval_summary: array{
+     *         examples_used: int,
+     *         strongest_text_similarity: float|null,
+     *         strongest_audio_similarity: float|null
+     *     }
+     * }
      */
     private function fallbackInterpretation(
         string $rawTranscript,
         string $provider,
         string $model,
-        int $retrievedExamplesCount = 0,
+        ?array $retrievalSummary = null,
         ?Throwable $exception = null,
     ): array {
         $interpretedText = trim($rawTranscript);
+        $retrievalSummary ??= [
+            'examples_used' => 0,
+            'strongest_text_similarity' => null,
+            'strongest_audio_similarity' => null,
+        ];
 
         TrainingDebugLogger::interpretation([
             'raw_transcript' => $rawTranscript,
             'interpreted_text' => $interpretedText,
-            'used_retrieved_examples' => $retrievedExamplesCount > 0,
-            'injected_examples_count' => min($retrievedExamplesCount, $this->retrievalLimit()),
+            'used_retrieved_examples' => $retrievalSummary['examples_used'] > 0,
+            'injected_examples_count' => min($retrievalSummary['examples_used'], $this->retrievalLimit()),
             'fallback' => true,
             'error' => filled(trim((string) $exception?->getMessage())) ? trim((string) $exception?->getMessage()) : null,
         ]);
 
         return [
             'interpreted_text' => $interpretedText,
+            'retrieval_summary' => $retrievalSummary,
             'raw_response' => array_filter([
                 'provider' => $provider,
                 'model' => $model,
@@ -198,5 +229,36 @@ class TrainingInterpretationService
     private function retrievalLimit(): int
     {
         return max(3, min((int) config('training.embeddings.default_limit', 5), 5));
+    }
+
+    /**
+     * @param  Collection<int, TrainingExample>  $similarExamples
+     * @return array{
+     *     examples_used: int,
+     *     strongest_text_similarity: float|null,
+     *     strongest_audio_similarity: float|null
+     * }
+     */
+    private function summarizeRetrievedExamples(Collection $similarExamples): array
+    {
+        return [
+            'examples_used' => $similarExamples->count(),
+            'strongest_text_similarity' => $this->strongestSimilarity($similarExamples, 'text_similarity'),
+            'strongest_audio_similarity' => $this->strongestSimilarity($similarExamples, 'audio_similarity'),
+        ];
+    }
+
+    /**
+     * @param  Collection<int, TrainingExample>  $similarExamples
+     */
+    private function strongestSimilarity(Collection $similarExamples, string $attribute): ?float
+    {
+        $value = $similarExamples
+            ->pluck($attribute)
+            ->filter(fn (mixed $similarity): bool => is_numeric($similarity))
+            ->map(fn (mixed $similarity): float => round((float) $similarity, 4))
+            ->max();
+
+        return is_numeric($value) ? (float) $value : null;
     }
 }

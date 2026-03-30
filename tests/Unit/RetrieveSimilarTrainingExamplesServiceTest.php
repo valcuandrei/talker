@@ -50,4 +50,6 @@ it('ranks trusted training examples by similarity without needing database vecto
     expect($results->pluck('message.content')->all())->toBe(['pest-e2e', 'laravel pint']);
     expect($results->first()->distance)->toBe(0.0);
     expect($results->last()->distance)->toBeGreaterThan(0.0)->toBeLessThan(0.1);
+    expect($results->first()->getAttribute('text_similarity'))->toBe(1.0);
+    expect($results->last()->getAttribute('text_similarity'))->toBeFloat();
 });

@@ -91,19 +91,26 @@ class TrainingConversationService
             )
             : [
                 'interpreted_text' => null,
+                'retrieval_summary' => [
+                    'examples_used' => 0,
+                    'strongest_text_similarity' => null,
+                    'strongest_audio_similarity' => null,
+                ],
                 'raw_response' => [
                     'skipped' => true,
                     'reason' => 'speaker_type_'.$speakerVerification['speaker_type']->value,
                 ],
             ];
 
-        $transcriptConfidence = $shouldInterpret
-            ? $this->transcriptConfidenceEstimator->resolve(
-                providerConfidence: $this->extractTranscriptConfidence($transcription['raw_response']),
-                rawTranscript: $transcription['text'],
-                interpretedText: $interpretation['interpreted_text'],
-            )
-            : $this->extractTranscriptConfidence($transcription['raw_response']);
+        $transcriptConfidence = $this->transcriptConfidenceEstimator->resolve(
+            providerConfidence: $this->extractTranscriptConfidence($transcription['raw_response']),
+            rawTranscript: $transcription['text'],
+            interpretedText: $interpretation['interpreted_text'],
+            retrievalSimilarity: max(
+                (float) ($interpretation['retrieval_summary']['strongest_text_similarity'] ?? 0.0),
+                (float) ($interpretation['retrieval_summary']['strongest_audio_similarity'] ?? 0.0),
+            ) ?: null,
+        );
 
         $messageMetadata = array_filter([
             ...($contextProfileId !== null ? ['context_profile_id' => $contextProfileId] : []),

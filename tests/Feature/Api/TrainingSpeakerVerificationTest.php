@@ -132,6 +132,9 @@ it('treats an enrolled speaker as the user when a stored sample matches better t
         ->assertJsonPath('assistant_message.content', 'Hi Andy.');
 
     expect($response->json('speaker_confidence'))->toBeGreaterThan(0.78);
+    expect($response->json('debug.speaker_verification.decision_score'))->toBeGreaterThan(0.78);
+    expect($response->json('debug.speaker_verification.profile_similarity'))->toBe(0.73);
+    expect($response->json('debug.speaker_verification.best_sample_similarity'))->toBeGreaterThan(0.78);
     expect(Message::query()->where('role', 'user')->sole()->speaker_type)->toBe(SpeakerType::User);
 });
 

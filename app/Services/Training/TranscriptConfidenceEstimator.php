@@ -4,16 +4,20 @@ namespace App\Services\Training;
 
 class TranscriptConfidenceEstimator
 {
-    public function resolve(?float $providerConfidence, string $rawTranscript, ?string $interpretedText = null): float
-    {
+    public function resolve(
+        ?float $providerConfidence,
+        string $rawTranscript,
+        ?string $interpretedText = null,
+        ?float $retrievalSimilarity = null,
+    ): float {
         if ($providerConfidence !== null) {
             return $this->normalizeScore($providerConfidence);
         }
 
-        return $this->estimate($rawTranscript, $interpretedText);
+        return $this->estimate($rawTranscript, $interpretedText, $retrievalSimilarity);
     }
 
-    public function estimate(string $rawTranscript, ?string $interpretedText = null): float
+    public function estimate(string $rawTranscript, ?string $interpretedText = null, ?float $retrievalSimilarity = null): float
     {
         $normalizedRawTranscript = $this->normalizeText($rawTranscript);
 
@@ -50,6 +54,18 @@ class TranscriptConfidenceEstimator
                 $score -= $this->config('very_low_similarity_penalty', 0.26);
             } elseif ($similarity < 0.45) {
                 $score -= $this->config('low_similarity_penalty', 0.14);
+            }
+        }
+
+        if (is_numeric($retrievalSimilarity)) {
+            $normalizedRetrievalSimilarity = $this->normalizeScore((float) $retrievalSimilarity);
+
+            if ($normalizedRetrievalSimilarity >= 0.85) {
+                $score += $this->config('high_retrieval_similarity_bonus', 0.08);
+            } elseif ($normalizedRetrievalSimilarity >= 0.7) {
+                $score += $this->config('medium_retrieval_similarity_bonus', 0.04);
+            } elseif ($normalizedRetrievalSimilarity < 0.35) {
+                $score -= $this->config('low_retrieval_similarity_penalty', 0.08);
             }
         }
 

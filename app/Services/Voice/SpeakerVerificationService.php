@@ -32,10 +32,11 @@ class SpeakerVerificationService
         if (! $voiceProfile || ! is_array($voiceProfile->embedding) || $voiceProfile->embedding === []) {
             TrainingDebugLogger::speakerVerification([
                 'speaker_type' => SpeakerType::Unknown,
-                'speaker_confidence' => null,
+                'decision_score' => null,
                 'user_threshold' => (float) config('speaker_verification.user_threshold', 0.78),
                 'unknown_threshold' => (float) config('speaker_verification.unknown_threshold', 0.58),
                 'reason' => 'no_active_profile',
+                'sample_count' => 0,
             ]);
 
             return [
@@ -61,11 +62,12 @@ class SpeakerVerificationService
 
             TrainingDebugLogger::speakerVerification([
                 'speaker_type' => SpeakerType::Unknown,
-                'speaker_confidence' => null,
+                'decision_score' => null,
                 'user_threshold' => (float) config('speaker_verification.user_threshold', 0.78),
                 'unknown_threshold' => (float) config('speaker_verification.unknown_threshold', 0.58),
                 'reason' => 'service_failure',
                 'error' => trim((string) $exception->getMessage()),
+                'sample_count' => $voiceProfile->voiceSamples->count(),
             ]);
 
             return [
@@ -81,17 +83,18 @@ class SpeakerVerificationService
             ];
         }
 
-        $similarity = $this->bestReferenceSimilarity(
+        $similarityBreakdown = $this->similarityBreakdown(
             $voiceProfile,
             $result['similarity'],
             $result['utterance_embedding'],
         );
-        $speakerType = $this->classifySimilarity($similarity);
+        $speakerType = $this->classifySimilarity($similarityBreakdown['decision_score']);
 
         TrainingDebugLogger::speakerVerification([
             'speaker_type' => $speakerType,
-            'speaker_confidence' => $similarity,
-            'profile_similarity' => $result['similarity'],
+            'decision_score' => $similarityBreakdown['decision_score'],
+            'profile_similarity' => $similarityBreakdown['profile_similarity'],
+            'best_sample_similarity' => $similarityBreakdown['best_sample_similarity'],
             'sample_count' => $voiceProfile->voiceSamples->count(),
             'user_threshold' => (float) config('speaker_verification.user_threshold', 0.78),
             'unknown_threshold' => (float) config('speaker_verification.unknown_threshold', 0.58),
@@ -99,13 +102,17 @@ class SpeakerVerificationService
 
         return [
             'speaker_type' => $speakerType,
-            'speaker_confidence' => $similarity,
+            'speaker_confidence' => $similarityBreakdown['decision_score'],
             'voice_profile_id' => $speakerType === SpeakerType::User ? $voiceProfile->id : null,
             'utterance_embedding' => $result['utterance_embedding'],
             'raw_response' => [
                 ...$result['raw_response'],
-                'profile_similarity' => $result['similarity'],
-                'best_similarity' => $similarity,
+                'decision_score' => $similarityBreakdown['decision_score'],
+                'profile_similarity' => $similarityBreakdown['profile_similarity'],
+                'best_sample_similarity' => $similarityBreakdown['best_sample_similarity'],
+                'user_threshold' => (float) config('speaker_verification.user_threshold', 0.78),
+                'unknown_threshold' => (float) config('speaker_verification.unknown_threshold', 0.58),
+                'sample_count' => $voiceProfile->voiceSamples->count(),
                 'speaker_type' => $speakerType->value,
                 'voice_profile_id' => $speakerType === SpeakerType::User ? $voiceProfile->id : null,
             ],
@@ -170,12 +177,17 @@ class SpeakerVerificationService
     /**
      * @param  array<int, float>  $utteranceEmbedding
      */
-    private function bestReferenceSimilarity(VoiceProfile $voiceProfile, ?float $profileSimilarity, array $utteranceEmbedding): ?float
+    private function similarityBreakdown(VoiceProfile $voiceProfile, ?float $profileSimilarity, array $utteranceEmbedding): array
     {
-        $bestSimilarity = is_numeric($profileSimilarity) ? (float) $profileSimilarity : null;
+        $normalizedProfileSimilarity = is_numeric($profileSimilarity) ? (float) $profileSimilarity : null;
+        $bestSampleSimilarity = null;
 
         if ($utteranceEmbedding === []) {
-            return $bestSimilarity;
+            return [
+                'decision_score' => $normalizedProfileSimilarity,
+                'profile_similarity' => $normalizedProfileSimilarity,
+                'best_sample_similarity' => $bestSampleSimilarity,
+            ];
         }
 
         foreach ($voiceProfile->voiceSamples as $voiceSample) {
@@ -185,12 +197,21 @@ class SpeakerVerificationService
                 continue;
             }
 
-            $bestSimilarity = $bestSimilarity === null
+            $bestSampleSimilarity = $bestSampleSimilarity === null
                 ? $sampleSimilarity
-                : max($bestSimilarity, $sampleSimilarity);
+                : max($bestSampleSimilarity, $sampleSimilarity);
         }
 
-        return $bestSimilarity;
+        return [
+            'decision_score' => max(
+                $normalizedProfileSimilarity ?? -1.0,
+                $bestSampleSimilarity ?? -1.0,
+            ) >= 0
+                ? max($normalizedProfileSimilarity ?? -1.0, $bestSampleSimilarity ?? -1.0)
+                : null,
+            'profile_similarity' => $normalizedProfileSimilarity,
+            'best_sample_similarity' => $bestSampleSimilarity,
+        ];
     }
 
     /**

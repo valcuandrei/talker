@@ -92,6 +92,7 @@ it('handles a successful voice training request', function () {
         ->assertJsonPath('debug.transcription.text', 'lara con')
         ->assertJsonPath('debug.transcription.model', 'gpt-4o-transcribe')
         ->assertJsonPath('debug.speaker_verification.speaker_type', 'user')
+        ->assertJsonPath('debug.speaker_verification.decision_score', 0.91)
         ->assertJsonPath('debug.utterance_embedding.model', 'hubert-base-ls960')
         ->assertJsonPath('debug.interpretation.model', 'gpt-4.1-mini')
         ->assertJsonPath('debug.assistant.model', 'gpt-4.1-mini');
