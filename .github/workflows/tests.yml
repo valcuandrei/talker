@@ -33,13 +33,14 @@ jobs:
 
       - name: Configure Sail Environment
         run: |
+          RUNNER_UID="$(id -u)"
+          RUNNER_GID="$(id -g)"
+
           cat <<'EOF' >> .env
           APP_ENV=testing
           APP_URL=http://localhost:8080
           APP_PORT=8080
           VITE_PORT=5173
-          WWWUSER=1000
-          WWWGROUP=1000
           DB_CONNECTION=pgsql
           DB_HOST=pgsql
           DB_PORT=5432
@@ -52,6 +53,17 @@ jobs:
           TRAINING_INTERPRETATION_PROVIDER=openai
           TRAINING_ASSISTANT_PROVIDER=openai
           EOF
+
+          {
+            echo "WWWUSER=${RUNNER_UID}"
+            echo "WWWGROUP=${RUNNER_GID}"
+          } >> .env
+
+      - name: Prepare Writable Laravel Paths
+        run: |
+          mkdir -p storage/logs bootstrap/cache
+          chmod -R ug+rwX storage bootstrap/cache
+          chmod ug+rw .env
 
       - name: Install Composer Dependencies
         run: composer install --no-interaction --prefer-dist --optimize-autoloader
