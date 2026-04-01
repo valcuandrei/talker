@@ -1,6 +1,16 @@
-FROM composer:2 AS composer
+FROM composer:2 AS vendor
 
-FROM php:8.5-apache
+WORKDIR /app
+
+COPY composer.json composer.lock ./
+RUN composer install \
+    --no-dev \
+    --prefer-dist \
+    --optimize-autoloader \
+    --no-interaction \
+    --no-scripts
+
+FROM php:8.3-apache
 
 ENV APACHE_DOCUMENT_ROOT=/var/www/html/public \
     COMPOSER_ALLOW_SUPERUSER=1
@@ -13,8 +23,8 @@ RUN apt-get update \
     libzip-dev \
     libicu-dev \
     libpng-dev \
-    libjpeg62-turbo-dev \
-    libfreetype6-dev \
+    libjpeg-dev \
+    libfreetype-dev \
     && docker-php-ext-configure gd --with-freetype --with-jpeg \
     && docker-php-ext-install -j"$(nproc)" \
     bcmath \
@@ -33,18 +43,17 @@ RUN apt-get update \
     /etc/apache2/conf-available/*.conf \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=composer /usr/bin/composer /usr/local/bin/composer
-
 WORKDIR /var/www/html
 
+COPY --from=vendor /app/vendor ./vendor
 COPY composer.json composer.lock artisan ./
 COPY app ./app
 COPY bootstrap ./bootstrap
 COPY config ./config
 COPY database ./database
 COPY public ./public
-COPY routes ./routes
 COPY resources ./resources
+COPY routes ./routes
 
 RUN mkdir -p \
     storage/app \
@@ -54,8 +63,6 @@ RUN mkdir -p \
     storage/framework/views \
     storage/logs \
     bootstrap/cache
-
-RUN composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction
 
 COPY docker/app/production/php.ini /usr/local/etc/php/conf.d/99-talker.ini
 COPY docker/app/production/entrypoint.sh /usr/local/bin/talker-entrypoint
