@@ -24,7 +24,9 @@ mkdir -p \
     storage/framework/views \
     storage/logs
 
-chmod -R ug+rwX storage bootstrap/cache
+if ! chmod -R ug+rwX storage bootstrap/cache; then
+  echo "Warning: chmod failed, continuing..."
+fi
 
 docker compose -f "${COMPOSE_FILE}" up -d --build --remove-orphans
 
