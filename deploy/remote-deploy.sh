@@ -28,5 +28,18 @@ chmod -R ug+rwX storage bootstrap/cache
 
 docker compose -f "${COMPOSE_FILE}" up -d --build --remove-orphans
 
+for _ in $(seq 1 30); do
+    if docker compose -f "${COMPOSE_FILE}" exec -T pgsql pg_isready -q -d "${DB_DATABASE}" -U "${DB_USERNAME}"; then
+        break
+    fi
+
+    sleep 2
+done
+
+if ! docker compose -f "${COMPOSE_FILE}" exec -T pgsql pg_isready -q -d "${DB_DATABASE}" -U "${DB_USERNAME}"; then
+    echo "PostgreSQL did not become ready in time" >&2
+    exit 1
+fi
+
 docker compose -f "${COMPOSE_FILE}" exec -T laravel php artisan optimize:clear
 docker compose -f "${COMPOSE_FILE}" exec -T laravel php artisan migrate --force

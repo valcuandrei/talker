@@ -1,12 +1,19 @@
-name: deploy
+name: ci-cd
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: true
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
 
 jobs:
-  deploy:
+  ci:
     runs-on: ubuntu-latest
 
     steps:
@@ -28,8 +35,8 @@ jobs:
           RUNNER_GID="$(id -g)"
 
           cat <<'EOF' >> .env
-          APP_ENV=production
-          APP_URL=https://talker.click
+          APP_ENV=testing
+          APP_URL=http://localhost:8080
           APP_PORT=8080
           VITE_PORT=5173
           DB_CONNECTION=pgsql
@@ -41,6 +48,8 @@ jobs:
           FORWARD_DB_PORT=54320
           SPEAKER_VERIFICATION_SERVICE_URL=http://speaker-verification:8010
           FORWARD_SPEAKER_VERIFICATION_PORT=8010
+          TRAINING_INTERPRETATION_PROVIDER=openai
+          TRAINING_ASSISTANT_PROVIDER=openai
           EOF
 
           {
@@ -63,15 +72,56 @@ jobs:
       - name: Start Sail Services
         run: ./vendor/bin/sail up -d laravel.test pgsql speaker-verification
 
+      - name: Wait for PostgreSQL
+        run: |
+          for i in {1..30}; do
+            if ./vendor/bin/sail exec -T pgsql pg_isready -q -d laravel -U sail; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+
+      - name: Generate Application Key
+        run: ./vendor/bin/sail artisan key:generate
+
       - name: Install Node Dependencies
         run: ./vendor/bin/sail npm ci
 
       - name: Build Assets
         run: ./vendor/bin/sail npm run build
 
+      - name: Run Backend Tests
+        run: ./vendor/bin/sail artisan test --compact
+
+      - name: Run Frontend Type Check
+        run: ./vendor/bin/sail npm run types:check
+
+      - name: Run Pint
+        run: ./vendor/bin/sail pint --dirty --format agent
+
+      - name: Upload Built Assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-build
+          path: public/build
+          if-no-files-found: error
+
       - name: Stop Sail
         if: always()
         run: ./vendor/bin/sail down -v
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: ci
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Download Built Assets
+        uses: actions/download-artifact@v4
+        with:
+          name: public-build
+          path: public/build
 
       - name: Start SSH Agent
         uses: webfactory/ssh-agent@v0.9.1
