@@ -11,13 +11,22 @@ SPEAKER_IMAGE="${6:-}"
 GHCR_USERNAME="${7:-}"
 GHCR_TOKEN="${8:-}"
 
-[ -f "${COMPOSE_FILE}" ] || { echo "Missing compose file: ${COMPOSE_FILE}"; exit 1; }
 cd "${APP_DIR}"
 
+[ -f "${COMPOSE_FILE}" ] || { echo "Missing compose file: ${COMPOSE_FILE}"; exit 1; }
 [ -f .env ] || { echo "Missing .env in ${APP_DIR}"; exit 1; }
+
+set -a
+. ./.env
+set +a
+
 [ -n "${APP_IMAGE}" ] || { echo "Missing Laravel app image reference"; exit 1; }
 [ -n "${PGSQL_IMAGE}" ] || { echo "Missing PostgreSQL image reference"; exit 1; }
 [ -n "${SPEAKER_IMAGE}" ] || { echo "Missing speaker verification image reference"; exit 1; }
+
+export LARAVEL_APP_IMAGE="${APP_IMAGE}"
+export PGSQL_IMAGE="${PGSQL_IMAGE}"
+export SPEAKER_IMAGE="${SPEAKER_IMAGE}"
 
 git fetch origin "${DEPLOY_BRANCH}"
 git reset --hard "origin/${DEPLOY_BRANCH}"
@@ -35,10 +44,6 @@ mkdir -p \
 if ! chmod -R ug+rwX storage bootstrap/cache; then
   echo "Warning: chmod failed, continuing..."
 fi
-
-export LARAVEL_APP_IMAGE="${APP_IMAGE}"
-export PGSQL_IMAGE="${PGSQL_IMAGE}"
-export SPEAKER_IMAGE="${SPEAKER_IMAGE}"
 
 if [ -n "${GHCR_USERNAME}" ] && [ -n "${GHCR_TOKEN}" ]; then
     printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USERNAME}" --password-stdin
