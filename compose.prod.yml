@@ -1,0 +1,92 @@
+services:
+    laravel:
+        build:
+            context: .
+            dockerfile: ./docker/app/production/Dockerfile
+        image: talker-app:production
+        restart: unless-stopped
+        env_file:
+            - .env
+        environment:
+            APP_ENV: production
+            APP_DEBUG: 'false'
+            SPEAKER_VERIFICATION_SERVICE_URL: 'http://speaker-verification:8010'
+        ports:
+            - '127.0.0.1:8080:80'
+        volumes:
+            - './storage:/var/www/html/storage'
+            - './bootstrap/cache:/var/www/html/bootstrap/cache'
+        depends_on:
+            pgsql:
+                condition: service_healthy
+            speaker-verification:
+                condition: service_healthy
+        networks:
+            - talker
+
+    pgsql:
+        build:
+            context: .
+            dockerfile: ./docker/pgsql/Dockerfile
+        image: talker-pgsql:18-alpine-pgvector
+        restart: unless-stopped
+        env_file:
+            - .env
+        environment:
+            PGPASSWORD: '${DB_PASSWORD}'
+            POSTGRES_DB: '${DB_DATABASE}'
+            POSTGRES_USER: '${DB_USERNAME}'
+            POSTGRES_PASSWORD: '${DB_PASSWORD}'
+        volumes:
+            - 'talker-pgsql:/var/lib/postgresql/data'
+        healthcheck:
+            test:
+                - CMD
+                - pg_isready
+                - '-q'
+                - '-d'
+                - '${DB_DATABASE}'
+                - '-U'
+                - '${DB_USERNAME}'
+            retries: 5
+            timeout: 5s
+        networks:
+            - talker
+
+    speaker-verification:
+        build:
+            context: ./python/speaker_verification
+            dockerfile: Dockerfile
+        image: talker-speaker-verification:production
+        restart: unless-stopped
+        environment:
+            PORT: '8010'
+        volumes:
+            - 'speaker-verification-cache:/root/.cache'
+        healthcheck:
+            test:
+                - CMD
+                - python
+                - -c
+                - |
+                    import urllib.request
+                    request = urllib.request.Request(
+                        'http://127.0.0.1:8010/health',
+                        data=b'',
+                        method='POST',
+                    )
+                    urllib.request.urlopen(request, timeout=5)
+            retries: 5
+            timeout: 10s
+        networks:
+            - talker
+
+networks:
+    talker:
+        driver: bridge
+
+volumes:
+    talker-pgsql:
+        driver: local
+    speaker-verification-cache:
+        driver: local
