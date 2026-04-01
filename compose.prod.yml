@@ -1,10 +1,7 @@
 services:
     laravel:
         init: true
-        build:
-            context: .
-            dockerfile: ./docker/app/production/Dockerfile
-        image: talker-app:production
+        image: '${LARAVEL_APP_IMAGE:?LARAVEL_APP_IMAGE is required}'
         restart: unless-stopped
         env_file:
             - .env
@@ -26,10 +23,7 @@ services:
             - talker
 
     pgsql:
-        build:
-            context: .
-            dockerfile: ./docker/pgsql/Dockerfile
-        image: talker-pgsql:18-alpine-pgvector
+        image: '${PGSQL_IMAGE:?PGSQL_IMAGE is required}'
         restart: unless-stopped
         env_file:
             - .env
@@ -55,10 +49,7 @@ services:
             - talker
 
     speaker-verification:
-        build:
-            context: ./python/speaker_verification
-            dockerfile: Dockerfile
-        image: talker-speaker-verification:production
+        image: '${SPEAKER_IMAGE:?SPEAKER_IMAGE is required}'
         restart: unless-stopped
         environment:
             PORT: '8010'

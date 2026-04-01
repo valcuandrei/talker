@@ -115,13 +115,66 @@ jobs:
     runs-on: ubuntu-latest
     needs: ci
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
 
     steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
       - name: Download Built Assets
         uses: actions/download-artifact@v4
         with:
           name: public-build
           path: public/build
+
+      - name: Set Image Metadata
+        run: |
+          OWNER_LC="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "LARAVEL_APP_IMAGE=ghcr.io/${OWNER_LC}/talker-app:${GITHUB_SHA}" >> "${GITHUB_ENV}"
+          echo "LARAVEL_APP_IMAGE_STABLE=ghcr.io/${OWNER_LC}/talker-app:production" >> "${GITHUB_ENV}"
+          echo "PGSQL_IMAGE=ghcr.io/${OWNER_LC}/talker-pgsql:${GITHUB_SHA}" >> "${GITHUB_ENV}"
+          echo "PGSQL_IMAGE_STABLE=ghcr.io/${OWNER_LC}/talker-pgsql:production" >> "${GITHUB_ENV}"
+          echo "SPEAKER_IMAGE=ghcr.io/${OWNER_LC}/talker-speaker-verification:${GITHUB_SHA}" >> "${GITHUB_ENV}"
+          echo "SPEAKER_IMAGE_STABLE=ghcr.io/${OWNER_LC}/talker-speaker-verification:production" >> "${GITHUB_ENV}"
+
+      - name: Log In to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and Push Laravel Production Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/app/production/Dockerfile
+          push: true
+          tags: |
+            ${{ env.LARAVEL_APP_IMAGE }}
+            ${{ env.LARAVEL_APP_IMAGE_STABLE }}
+
+      - name: Build and Push PostgreSQL Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/pgsql/Dockerfile
+          push: true
+          tags: |
+            ${{ env.PGSQL_IMAGE }}
+            ${{ env.PGSQL_IMAGE_STABLE }}
+
+      - name: Build and Push Speaker Verification Image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./python/speaker_verification
+          file: Dockerfile
+          push: true
+          tags: |
+            ${{ env.SPEAKER_IMAGE }}
+            ${{ env.SPEAKER_IMAGE_STABLE }}
 
       - name: Start SSH Agent
         uses: webfactory/ssh-agent@v0.9.1
@@ -143,4 +196,4 @@ jobs:
       - name: Deploy on VPS
         run: |
           ssh -p "${{ secrets.DEPLOY_PORT }}" "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "cd '${{ secrets.DEPLOY_PATH }}' && bash deploy/remote-deploy.sh '${{ secrets.DEPLOY_PATH }}' compose.prod.yml main"
+            "cd '${{ secrets.DEPLOY_PATH }}' && bash deploy/remote-deploy.sh '${{ secrets.DEPLOY_PATH }}' compose.prod.yml main '${{ env.LARAVEL_APP_IMAGE }}' '${{ env.PGSQL_IMAGE }}' '${{ env.SPEAKER_IMAGE }}' '${{ secrets.DEPLOY_GHCR_USERNAME }}' '${{ secrets.DEPLOY_GHCR_TOKEN }}'"
