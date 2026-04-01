@@ -64,6 +64,10 @@ RUN mkdir -p \
     storage/logs \
     bootstrap/cache
 
+RUN rm -f bootstrap/cache/*.php
+
+RUN php artisan package:discover --ansi
+
 COPY docker/app/production/php.ini /usr/local/etc/php/conf.d/99-talker.ini
 COPY docker/app/production/entrypoint.sh /usr/local/bin/talker-entrypoint
 
