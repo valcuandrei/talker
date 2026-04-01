@@ -1,5 +1,6 @@
 services:
     laravel:
+        init: true
         build:
             context: .
             dockerfile: ./docker/app/production/Dockerfile
