@@ -18,6 +18,7 @@ ENV APACHE_DOCUMENT_ROOT=/var/www/html/public \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
     git \
+    ffmpeg \
     unzip \
     libpq-dev \
     libzip-dev \
