@@ -13,10 +13,6 @@ cd "${APP_DIR}"
 
 [ -f .env ] || { echo "Missing .env in ${APP_DIR}"; exit 1; }
 
-log "Updating repository"
-git fetch origin "${DEPLOY_BRANCH}"
-git reset --hard "origin/${DEPLOY_BRANCH}"
-
 log "Preparing writable directories"
 mkdir -p \
     bootstrap/cache \
