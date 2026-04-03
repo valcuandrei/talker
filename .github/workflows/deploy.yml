@@ -135,6 +135,9 @@ jobs:
         # Keeping CI lightweight avoids runner disk exhaustion from torch wheels.
         run: python -m py_compile python/speaker_verification/main.py
 
+      - name: Generate Wayfinder Files
+        run: php artisan wayfinder:generate --with-form --no-interaction
+
       - name: Install Node Dependencies
         run: npm ci
 
