@@ -18,7 +18,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_DB: talker
           POSTGRES_USER: postgres
@@ -126,6 +126,15 @@ jobs:
 
       - name: Generate Application Key
         run: php artisan key:generate
+
+      - name: Enable pgvector Extension
+        run: |
+          PGPASSWORD=postgres psql \
+            -h 127.0.0.1 \
+            -p 5432 \
+            -U postgres \
+            -d talker \
+            -c 'CREATE EXTENSION IF NOT EXISTS vector;'
 
       - name: Run Migrations
         run: php artisan migrate --force
