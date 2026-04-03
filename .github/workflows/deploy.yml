@@ -15,47 +15,80 @@ on:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: talker
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d talker"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    env:
+      APP_ENV: testing
+      APP_URL: http://127.0.0.1
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_DATABASE: talker
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      OPENAI_API_KEY: testing
+      TRAINING_INTERPRETATION_PROVIDER: openai
+      TRAINING_ASSISTANT_PROVIDER: openai
+      SPEAKER_VERIFICATION_SERVICE_URL: http://127.0.0.1:8010
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.5'
+          php-version: '8.4'
           tools: composer:v2
+          extensions: pgsql, pdo_pgsql, mbstring, bcmath, curl, xml, intl, zip
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install PostgreSQL Client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
 
       - name: Copy Environment File
         run: cp .env.example .env
 
-      - name: Configure Sail Environment
+      - name: Configure Test Environment
         run: |
-          RUNNER_UID="$(id -u)"
-          RUNNER_GID="$(id -g)"
-
           cat <<'EOF' >> .env
           APP_ENV=testing
-          APP_URL=http://localhost:8080
-          APP_PORT=8080
-          VITE_PORT=5173
+          APP_URL=http://127.0.0.1
           DB_CONNECTION=pgsql
-          DB_HOST=pgsql
+          DB_HOST=127.0.0.1
           DB_PORT=5432
-          DB_DATABASE=laravel
-          DB_USERNAME=sail
-          DB_PASSWORD=password
-          FORWARD_DB_PORT=54320
-          SPEAKER_VERIFICATION_SERVICE_URL=http://speaker-verification:8010
-          FORWARD_SPEAKER_VERIFICATION_PORT=8010
+          DB_DATABASE=talker
+          DB_USERNAME=postgres
+          DB_PASSWORD=postgres
           TRAINING_INTERPRETATION_PROVIDER=openai
           TRAINING_ASSISTANT_PROVIDER=openai
+          OPENAI_API_KEY=testing
+          SPEAKER_VERIFICATION_SERVICE_URL=http://127.0.0.1:8010
           EOF
-
-          {
-            echo "WWWUSER=${RUNNER_UID}"
-            echo "WWWGROUP=${RUNNER_GID}"
-          } >> .env
 
       - name: Prepare Writable Laravel Paths
         run: |
@@ -66,16 +99,10 @@ jobs:
       - name: Install Composer Dependencies
         run: composer install --no-interaction --prefer-dist --optimize-autoloader
 
-      - name: Build Sail Containers
-        run: ./vendor/bin/sail build laravel.test pgsql speaker-verification
-
-      - name: Start Sail Services
-        run: ./vendor/bin/sail up -d laravel.test pgsql speaker-verification
-
       - name: Wait for PostgreSQL
         run: |
           for i in {1..30}; do
-            if ./vendor/bin/sail exec -T pgsql pg_isready -q -d laravel -U sail; then
+            if pg_isready -h 127.0.0.1 -p 5432 -d talker -U postgres; then
               exit 0
             fi
             sleep 2
@@ -83,98 +110,53 @@ jobs:
           exit 1
 
       - name: Generate Application Key
-        run: ./vendor/bin/sail artisan key:generate
+        run: php artisan key:generate
+
+      - name: Run Migrations
+        run: php artisan migrate --force
+
+      - name: Install Python Dependencies
+        run: |
+          python -m venv .venv
+          . .venv/bin/activate
+          pip install --upgrade pip
+          pip install -r python/speaker_verification/requirements.txt
+          pip install torch==2.5.1 torchaudio==2.5.1
 
       - name: Install Node Dependencies
-        run: ./vendor/bin/sail npm ci
+        run: npm ci
 
       - name: Build Assets
-        run: ./vendor/bin/sail npm run build
+        run: npm run build
 
       - name: Run Backend Tests
-        run: ./vendor/bin/sail artisan test --compact
+        run: php artisan test --compact
 
       - name: Run Frontend Type Check
-        run: ./vendor/bin/sail npm run types:check
+        run: npm run types:check
 
       - name: Run Pint
-        run: ./vendor/bin/sail pint --dirty --format agent
+        run: ./vendor/bin/pint --test
 
       - name: Upload Built Assets
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: public-build
           path: public/build
           if-no-files-found: error
 
-      - name: Stop Sail
-        if: always()
-        run: ./vendor/bin/sail down -v
-
   deploy:
     runs-on: ubuntu-latest
     needs: ci
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    permissions:
-      contents: read
-      packages: write
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
       - name: Download Built Assets
         uses: actions/download-artifact@v4
         with:
           name: public-build
           path: public/build
-
-      - name: Set Image Metadata
-        run: |
-          OWNER_LC="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
-          echo "LARAVEL_APP_IMAGE=ghcr.io/${OWNER_LC}/talker-app:${GITHUB_SHA}" >> "${GITHUB_ENV}"
-          echo "LARAVEL_APP_IMAGE_STABLE=ghcr.io/${OWNER_LC}/talker-app:production" >> "${GITHUB_ENV}"
-          echo "PGSQL_IMAGE=ghcr.io/${OWNER_LC}/talker-pgsql:${GITHUB_SHA}" >> "${GITHUB_ENV}"
-          echo "PGSQL_IMAGE_STABLE=ghcr.io/${OWNER_LC}/talker-pgsql:production" >> "${GITHUB_ENV}"
-          echo "SPEAKER_IMAGE=ghcr.io/${OWNER_LC}/talker-speaker-verification:${GITHUB_SHA}" >> "${GITHUB_ENV}"
-          echo "SPEAKER_IMAGE_STABLE=ghcr.io/${OWNER_LC}/talker-speaker-verification:production" >> "${GITHUB_ENV}"
-
-      - name: Log In to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and Push Laravel Production Image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/app/production/Dockerfile
-          push: true
-          tags: |
-            ${{ env.LARAVEL_APP_IMAGE }}
-            ${{ env.LARAVEL_APP_IMAGE_STABLE }}
-
-      - name: Build and Push PostgreSQL Image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/pgsql/Dockerfile
-          push: true
-          tags: |
-            ${{ env.PGSQL_IMAGE }}
-            ${{ env.PGSQL_IMAGE_STABLE }}
-
-      - name: Build and Push Speaker Verification Image
-        uses: docker/build-push-action@v6
-        with:
-          context: ./python/speaker_verification
-          file: ./python/speaker_verification/Dockerfile
-          push: true
-          tags: |
-            ${{ env.SPEAKER_IMAGE }}
-            ${{ env.SPEAKER_IMAGE_STABLE }}
 
       - name: Start SSH Agent
         uses: webfactory/ssh-agent@v0.9.1
@@ -196,4 +178,4 @@ jobs:
       - name: Deploy on VPS
         run: |
           ssh -p "${{ secrets.DEPLOY_PORT }}" "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "cd '${{ secrets.DEPLOY_PATH }}' && bash deploy/remote-deploy.sh '${{ secrets.DEPLOY_PATH }}' compose.prod.yml main '${{ env.LARAVEL_APP_IMAGE }}' '${{ env.PGSQL_IMAGE }}' '${{ env.SPEAKER_IMAGE }}' '${{ secrets.DEPLOY_GHCR_USERNAME }}' '${{ secrets.DEPLOY_GHCR_TOKEN }}'"
+            "cd '${{ secrets.DEPLOY_PATH }}' && bash deploy/remote-deploy.sh '${{ secrets.DEPLOY_PATH }}' main"

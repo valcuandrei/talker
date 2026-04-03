@@ -23,7 +23,9 @@ class DatabaseSeeder extends Seeder
             ->where('code', 'en')
             ->value('id');
 
-        User::factory()->create([
+        User::query()->updateOrCreate([
+            'email' => 'andreivalcu@gmail.com',
+        ], [
             'name' => 'Andy',
             'email' => 'andreivalcu@gmail.com',
             'password' => Hash::make('alexandra'),
