@@ -288,7 +288,7 @@ async function confirmDeleteSession(): Promise<void> {
     <Head title="Live Sessions" />
 
     <AppLayout :breadcrumbs="breadcrumbs">
-        <div class="flex flex-1 flex-col gap-6 p-4">
+        <div class="flex min-w-0 flex-1 flex-col gap-6 p-4">
             <section class="rounded-[2rem] border border-border/70 bg-[linear-gradient(135deg,rgba(8,47,73,0.96),rgba(14,116,144,0.9),rgba(16,185,129,0.25))] px-6 py-8 text-white shadow-sm">
                 <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
                     <div class="space-y-3">
@@ -381,8 +381,64 @@ async function confirmDeleteSession(): Promise<void> {
                         No live sessions yet.
                     </div>
 
-                    <div v-else class="overflow-hidden rounded-2xl border border-border/70">
-                        <table class="min-w-full divide-y divide-border text-sm">
+                    <div v-else class="space-y-4">
+                        <div class="grid gap-3 md:hidden">
+                            <article
+                                v-for="session in sessions"
+                                :key="session.id"
+                                class="rounded-2xl border border-border/70 bg-background p-4 shadow-sm"
+                            >
+                                <div class="flex items-start justify-between gap-3">
+                                    <div class="min-w-0">
+                                        <p class="text-xs font-medium uppercase tracking-[0.22em] text-muted-foreground">
+                                            Live session #{{ session.id }}
+                                        </p>
+                                        <h3 class="mt-1 text-base font-semibold leading-tight">
+                                            {{ sessionSubjectLabel(session) }}
+                                        </h3>
+                                    </div>
+
+                                    <Button type="button" size="sm" class="shrink-0" as-child>
+                                        <Link :href="ShowLiveSessionChatController(session.id)">Chat</Link>
+                                    </Button>
+                                </div>
+
+                                <p v-if="session.last_message_preview" class="mt-3 line-clamp-2 text-sm text-muted-foreground">
+                                    {{ session.last_message_preview }}
+                                </p>
+
+                                <dl class="mt-4 grid grid-cols-2 gap-3 text-sm">
+                                    <div>
+                                        <dt class="text-xs uppercase tracking-[0.18em] text-muted-foreground">Language</dt>
+                                        <dd class="mt-1 font-medium">{{ languageLabel(session.language) }}</dd>
+                                    </div>
+                                    <div>
+                                        <dt class="text-xs uppercase tracking-[0.18em] text-muted-foreground">Updated</dt>
+                                        <dd class="mt-1 font-medium">{{ formatDate(session.updated_at) }}</dd>
+                                    </div>
+                                    <div>
+                                        <dt class="text-xs uppercase tracking-[0.18em] text-muted-foreground">Turns</dt>
+                                        <dd class="mt-1 font-medium">{{ session.turns_count }}</dd>
+                                    </div>
+                                    <div>
+                                        <dt class="text-xs uppercase tracking-[0.18em] text-muted-foreground">Saved</dt>
+                                        <dd class="mt-1 font-medium">{{ session.saved_examples_count }}</dd>
+                                    </div>
+                                </dl>
+
+                                <div class="mt-4 flex flex-wrap justify-end gap-2">
+                                    <Button type="button" variant="outline" size="sm" @click="openEditDialog(session)">
+                                        <Pencil class="size-4" />
+                                    </Button>
+                                    <Button type="button" variant="outline" size="sm" @click="requestDeleteSession(session)">
+                                        <Trash2 class="size-4" />
+                                    </Button>
+                                </div>
+                            </article>
+                        </div>
+
+                        <div class="hidden overflow-hidden rounded-2xl border border-border/70 md:block">
+                            <table class="min-w-full divide-y divide-border text-sm">
                             <thead class="bg-muted/40 text-left">
                                 <tr>
                                     <th class="px-4 py-3 font-medium">ID</th>
@@ -422,7 +478,8 @@ async function confirmDeleteSession(): Promise<void> {
                                     </td>
                                 </tr>
                             </tbody>
-                        </table>
+                            </table>
+                        </div>
                     </div>
                 </CardContent>
             </Card>
