@@ -15,6 +15,7 @@ on:
 jobs:
   ci:
     runs-on: ubuntu-latest
+
     services:
       postgres:
         image: postgres:16
@@ -29,6 +30,7 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=5
+
     env:
       APP_ENV: testing
       APP_URL: http://127.0.0.1
@@ -45,7 +47,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -53,6 +55,19 @@ jobs:
           php-version: '8.4'
           tools: composer:v2
           extensions: pgsql, pdo_pgsql, mbstring, bcmath, curl, xml, intl, zip
+          coverage: none
+
+      - name: Get Composer Cache Directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Composer Dependencies
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: ${{ runner.os }}-composer-${{ hashFiles('**/composer.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-composer-
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -115,25 +130,22 @@ jobs:
       - name: Run Migrations
         run: php artisan migrate --force
 
-      - name: Install Python Dependencies
-        run: |
-          python -m venv .venv
-          . .venv/bin/activate
-          pip install --upgrade pip
-          pip install -r python/speaker_verification/requirements.txt
-          pip install torch==2.5.1 torchaudio==2.5.1
+      - name: Validate Python Speaker Service Source
+        # The full ML runtime is validated in the deployed environment.
+        # Keeping CI lightweight avoids runner disk exhaustion from torch wheels.
+        run: python -m py_compile python/speaker_verification/main.py
 
       - name: Install Node Dependencies
         run: npm ci
+
+      - name: Run Frontend Type Check
+        run: npm run types:check
 
       - name: Build Assets
         run: npm run build
 
       - name: Run Backend Tests
         run: php artisan test --compact
-
-      - name: Run Frontend Type Check
-        run: npm run types:check
 
       - name: Run Pint
         run: ./vendor/bin/pint --test
